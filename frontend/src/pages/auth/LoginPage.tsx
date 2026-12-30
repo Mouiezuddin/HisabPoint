@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { GoogleLogin } from '@react-oauth/google';
 import { useAuth } from '../../features/auth/AuthContext';
 import { getErrorMessage } from '../../utils/format';
@@ -14,6 +14,7 @@ function formatCountdown(seconds: number): string {
 export function LoginPage() {
   const { login, verify2FA, loginWithGoogle } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -60,6 +61,17 @@ export function LoginPage() {
       setRemainingAttempts(5 - storedAttempts);
     }
   }, []);
+
+  // Accept pre-auth 2FA challenge forwarded from Google Sign-In on RegisterPage
+  useEffect(() => {
+    const navState = location.state as { twoFaPending?: boolean; preAuthToken?: string } | null;
+    if (navState?.twoFaPending && navState.preAuthToken) {
+      setTwoFaPending(true);
+      setPreAuthToken(navState.preAuthToken);
+      setTwoFaCode('');
+      navigate(location.pathname, { replace: true, state: null });
+    }
+  }, [location.pathname, location.state, navigate]);
 
   // Countdown timer tick
   useEffect(() => {
@@ -196,12 +208,18 @@ export function LoginPage() {
     setGoogleLoading(true);
     setError('');
     try {
-      await loginWithGoogle(credentialResponse.credential);
-      trackLogin('google');
+      const res = await loginWithGoogle(credentialResponse.credential);
       localStorage.removeItem('hisab_login_lockout_until');
       setLockoutSeconds(0);
       setRemainingAttempts(null);
-      navigate('/', { replace: true });
+      if (res && res['2fa_required'] && res.pre_auth_token) {
+        setTwoFaPending(true);
+        setPreAuthToken(res.pre_auth_token);
+        setTwoFaCode('');
+      } else {
+        trackLogin('google');
+        navigate('/', { replace: true });
+      }
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {

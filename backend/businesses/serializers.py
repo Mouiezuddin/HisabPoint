@@ -14,10 +14,19 @@ class BusinessProfileSerializer(serializers.ModelSerializer):
             "phone",
             "logo",
             "gstin",
+            "upi_id",
             "created_at",
             "updated_at",
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate_upi_id(self, value):
+        cleaned = (value or "").strip().lower()
+        if not cleaned:
+            return ""
+        if " " in cleaned or "@" not in cleaned or cleaned.startswith("@") or cleaned.endswith("@"):
+            raise serializers.ValidationError("Enter a valid UPI ID (e.g. merchant@okaxis).")
+        return cleaned
 
     def validate_logo(self, value):
         if value:

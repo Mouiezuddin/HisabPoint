@@ -309,3 +309,19 @@ export async function remapCustomerIdInOutbox(oldTempId: string, newRealId: stri
     tx.onerror = () => reject(tx.error);
   });
 }
+
+export async function clearLocalDatabase(): Promise<void> {
+  try {
+    const db = await openLocalDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(['customers', 'transactions', 'sync_outbox'], 'readwrite');
+      tx.objectStore('customers').clear();
+      tx.objectStore('transactions').clear();
+      tx.objectStore('sync_outbox').clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Gracefully handle environments without IndexedDB
+  }
+}

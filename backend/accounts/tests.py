@@ -208,8 +208,20 @@ class DPDPComplianceTestCase(APITestCase):
         )
 
     def test_dpdp_export_personal_data(self):
+        from datetime import date
+        from suppliers.models import Supplier, SupplierTransaction, SupplierTransactionType
+
         client = cast(APIClient, self.client)
         client.force_authenticate(user=self.user)
+        supplier = Supplier.objects.create(user=self.user, name="ABC Distributors", phone="9999988888")
+        SupplierTransaction.objects.create(
+            supplier=supplier,
+            created_by=self.user,
+            type=SupplierTransactionType.PURCHASE,
+            amount="1200.00",
+            bill_number="SUP-001",
+            transaction_date=date.today(),
+        )
         response: Any = client.get("/api/auth/export-data/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         data = response.json()
@@ -220,6 +232,9 @@ class DPDPComplianceTestCase(APITestCase):
         self.assertIn("customers", data)
         self.assertIn("ledger_transactions", data)
         self.assertIn("invoices", data)
+        self.assertEqual(data["suppliers_count"], 1)
+        self.assertEqual(data["supplier_transactions_count"], 1)
+        self.assertEqual(data["suppliers"][0]["name"], "ABC Distributors")
 
     def test_dpdp_delete_account_incorrect_password(self):
         client = cast(APIClient, self.client)
@@ -232,15 +247,18 @@ class DPDPComplianceTestCase(APITestCase):
         self.assertTrue(User.objects.filter(id=self.user.id).exists())
 
     def test_dpdp_delete_account_success(self):
+        from accounts.models import LoginAttempt
         from customers.models import Customer
         from ledger.models import Transaction, TransactionType
+        from suppliers.models import Supplier, SupplierTransaction, SupplierTransactionType
         from datetime import date
 
         client = cast(APIClient, self.client)
         client.force_authenticate(user=self.user)
 
-        # Create customer and transaction
+        # Create customer, transaction, supplier, supplier transaction, and login attempts
         user_id = self.user.id
+        user_email = self.user.email
         cust = Customer.objects.create(user=self.user, name="Ramesh Kumar", phone="9876543210")
         Transaction.objects.create(
             customer=cust,
@@ -249,6 +267,16 @@ class DPDPComplianceTestCase(APITestCase):
             amount="500.00",
             transaction_date=date.today(),
         )
+        supplier = Supplier.objects.create(user=self.user, name="XYZ Wholesale", phone="8888877777")
+        SupplierTransaction.objects.create(
+            supplier=supplier,
+            created_by=self.user,
+            type=SupplierTransactionType.PURCHASE,
+            amount="750.00",
+            transaction_date=date.today(),
+        )
+        LoginAttempt.objects.create(identifier=f"login:{user_email}:127.0.0.1", failed_count=2)
+        LoginAttempt.objects.create(identifier=f"email:{user_email}", failed_count=1)
 
         response: Any = client.post(
             "/api/auth/profile/delete-account/",
@@ -257,5 +285,7 @@ class DPDPComplianceTestCase(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertFalse(User.objects.filter(id=user_id).exists())
         self.assertFalse(Customer.objects.filter(user_id=user_id).exists())
+        self.assertFalse(Supplier.objects.filter(user_id=user_id).exists())
+        self.assertFalse(LoginAttempt.objects.filter(identifier__icontains=user_email).exists())
 
 

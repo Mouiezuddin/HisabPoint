@@ -1,7 +1,9 @@
 import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import type { User, AuthTokens } from '../../types';
 import { clearTokens } from '../../utils/auth';
 import { authService } from '../../services/auth.service';
+import { clearLocalDatabase } from '../offline/indexedDb';
 
 interface AuthContextValue {
   user: User | null;
@@ -18,6 +20,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const queryClient = useQueryClient();
   const [user, setUser] = useState<User | null>(() => {
     try {
       const cached = localStorage.getItem('ledger_user_cache');
@@ -48,15 +51,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const clearClientSession = useCallback(() => {
+    clearTokens();
+    saveUser(null);
+    try {
+      localStorage.removeItem('hisab_customers_cache');
+      localStorage.removeItem('hisab_dashboard_cache');
+    } catch {}
+    queryClient.clear();
+    void clearLocalDatabase();
+  }, [queryClient, saveUser]);
+
   const refreshUser = useCallback(async () => {
     try {
       const profile = await authService.getProfile();
       saveUser(profile);
-    } catch {
-      clearTokens();
-      saveUser(null);
+    } catch (err: unknown) {
+      const status =
+        err && typeof err === 'object' && 'response' in err
+          ? (err as { response?: { status?: number } }).response?.status
+          : undefined;
+      // Only wipe session on explicit auth failure; preserve cached session when offline or during server errors
+      if (status === 401 || status === 403) {
+        clearClientSession();
+      }
     }
-  }, [saveUser]);
+  }, [clearClientSession, saveUser]);
 
   // On mount, verify profile in background without freezing UI
   useEffect(() => {
@@ -71,12 +91,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // Listen for session expiry from API interceptor
   useEffect(() => {
     const handleAuthExpired = () => {
-      clearTokens();
-      saveUser(null);
+      clearClientSession();
     };
     window.addEventListener('hisab:auth-expired', handleAuthExpired);
     return () => window.removeEventListener('hisab:auth-expired', handleAuthExpired);
-  }, [saveUser]);
+  }, [clearClientSession]);
 
   const login = useCallback(async (email: string, password: string) => {
     const res = await authService.login(email, password);
@@ -139,10 +158,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Ignore logout API errors
     } finally {
-      clearTokens();
-      saveUser(null);
+      clearClientSession();
     }
-  }, [saveUser]);
+  }, [clearClientSession]);
 
   return (
     <AuthContext.Provider value={{ user, isLoggedIn: !!user, isLoading, login, verify2FA, loginWithGoogle, register, logout, refreshUser }}>

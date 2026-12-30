@@ -1,61 +1,92 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useMemo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import type { Transaction } from '../../types';
+import type { Customer, CustomerListItem, Transaction } from '../../types';
 import { customerService } from '../../services/customer.service';
 import { ledgerService } from '../../services/ledger.service';
 import { useAuth } from '../../features/auth/AuthContext';
+import { useIsDesktop } from '../../hooks';
 import { LoadingState, ErrorState, EmptyState } from '../../components/ui/LedgerComponents';
 import { ConfirmDialog } from '../../components/ui/Modal';
 import { showToast } from '../../components/ui/Toast';
-import { formatCurrency, formatDate, formatTime, getErrorMessage } from '../../utils/format';
-import { QuickTransactionModal } from '../../components/ui/QuickTransactionModal';
-import { WhatsAppReminderModal } from '../../components/ui/WhatsAppReminderModal';
-import { SendTransactionBillModal } from '../../components/ui/SendTransactionBillModal';
-import { GenerateBillPeriodModal } from '../../components/billing/GenerateBillPeriodModal';
-import { UpiQrModal } from '../../components/ui/UpiQrModal';
+import { formatCurrency, formatTransactionTime, getErrorMessage } from '../../utils/format';
 import { authService } from '../../services/auth.service';
 import {
   saveCustomerLocal,
   getCustomerLocal,
   saveTransactionsLocal,
   getTransactionsLocal,
-  removeTransactionLocal,
 } from '../../features/offline/indexedDb';
+
+const QuickTransactionModal = lazy(() =>
+  import('../../components/ui/QuickTransactionModal').then((m) => ({ default: m.QuickTransactionModal }))
+);
+const WhatsAppReminderModal = lazy(() =>
+  import('../../components/ui/WhatsAppReminderModal').then((m) => ({ default: m.WhatsAppReminderModal }))
+);
+const SendTransactionBillModal = lazy(() =>
+  import('../../components/ui/SendTransactionBillModal').then((m) => ({ default: m.SendTransactionBillModal }))
+);
+const GenerateBillPeriodModal = lazy(() =>
+  import('../../components/billing/GenerateBillPeriodModal').then((m) => ({ default: m.GenerateBillPeriodModal }))
+);
+const UpiQrModal = lazy(() =>
+  import('../../components/ui/UpiQrModal').then((m) => ({ default: m.UpiQrModal }))
+);
 
 export function CustomerDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { user } = useAuth();
+  const isDesktop = useIsDesktop();
 
   const [filterType, setFilterType] = useState<'all' | 'credit' | 'payment'>('all');
   const [quickTxnModal, setQuickTxnModal] = useState<{ open: boolean; type?: 'credit' | 'payment' }>({ open: false });
   const [showArchive, setShowArchive] = useState(false);
-  const [showDelete, setShowDelete] = useState(false);
-  const [deletingTxn, setDeletingTxn] = useState<Transaction | null>(null);
+  const [reversingTxn, setReversingTxn] = useState<Transaction | null>(null);
   const [showWhatsAppModal, setShowWhatsAppModal] = useState(false);
   const [showBillModal, setShowBillModal] = useState(false);
   const [showBillPeriodModal, setShowBillPeriodModal] = useState(false);
   const [showUpiModal, setShowUpiModal] = useState(false);
+  const [cachedTxns, setCachedTxns] = useState<Transaction[] | undefined>(undefined);
 
+  // Lazy-fetch business profile only when a modal that prints/displays it is opened
   const { data: business } = useQuery({
     queryKey: ['business-profile'],
     queryFn: authService.getBusinessProfile,
-    staleTime: 1000 * 60 * 30, // 30 minutes cache
+    staleTime: 1000 * 60 * 30,
+    enabled: showBillModal || showUpiModal,
   });
+
+  // Immediately hydrate cached transactions from IndexedDB so Android never blocks on a blank spinner
+  useEffect(() => {
+    if (!id) return;
+    setCachedTxns(undefined);
+    let cancelled = false;
+    getTransactionsLocal(id)
+      .then((local) => {
+        if (!cancelled && local && local.length > 0) {
+          setCachedTxns(local);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
 
   const {
     data: customer,
     isLoading: loadingCustomer,
     isError: customerError,
     refetch: refetchCustomer,
-  } = useQuery({
+  } = useQuery<Customer>({
     queryKey: ['customer', id],
     queryFn: async () => {
       try {
         const res = await customerService.get(id!);
-        saveCustomerLocal(res);
+        void saveCustomerLocal(res);
         return res;
       } catch (err) {
         const local = await getCustomerLocal(id!);
@@ -63,19 +94,38 @@ export function CustomerDetailPage() {
         throw err;
       }
     },
+    placeholderData: (): Customer | undefined => {
+      const list = queryClient.getQueryData<CustomerListItem[]>(['customers', '']);
+      const match = list?.find((c) => c.id === id);
+      if (!match) return undefined;
+      return {
+        id: match.id,
+        name: match.name,
+        phone: match.phone,
+        address: match.address || '',
+        notes: '',
+        status: match.status,
+        balance: match.balance,
+        balance_status: match.balance_status,
+        created_at: '',
+        updated_at: '',
+      };
+    },
+    staleTime: 1000 * 30,
     enabled: !!id,
   });
 
   const {
     data: transactions,
     isLoading: loadingTxns,
+    isFetching: fetchingTxns,
     isError: txnsError,
-  } = useQuery({
+  } = useQuery<Transaction[]>({
     queryKey: ['transactions', id],
     queryFn: async () => {
       try {
         const res = await ledgerService.getTransactions(id!);
-        saveTransactionsLocal(res);
+        void saveTransactionsLocal(res);
         return res;
       } catch (err) {
         const local = await getTransactionsLocal(id!);
@@ -83,6 +133,8 @@ export function CustomerDetailPage() {
         throw err;
       }
     },
+    placeholderData: cachedTxns,
+    staleTime: 1000 * 30,
     enabled: !!id,
   });
 
@@ -97,28 +149,8 @@ export function CustomerDetailPage() {
     onError: (err) => showToast(getErrorMessage(err), 'error'),
   });
 
-  const deleteMutation = useMutation({
-    mutationFn: () => customerService.delete(id!),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['customers'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['activity'] });
-      queryClient.invalidateQueries({ queryKey: ['reports'] });
-      showToast(`${customer?.name} deleted.`, 'success');
-      navigate('/customers', { replace: true });
-    },
-    onError: (err) => showToast(getErrorMessage(err), 'error'),
-  });
-
-  const deleteTxnMutation = useMutation({
-    mutationFn: async (txnId: string) => {
-      try {
-        await removeTransactionLocal(txnId);
-      } catch {
-        // Ignore local store error
-      }
-      return ledgerService.deleteTransaction(txnId);
-    },
+  const reverseTxnMutation = useMutation({
+    mutationFn: (txnId: string) => ledgerService.reverseTransaction(txnId),
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ['transactions', id] });
       queryClient.invalidateQueries({ queryKey: ['customer', id] });
@@ -126,29 +158,33 @@ export function CustomerDetailPage() {
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       queryClient.invalidateQueries({ queryKey: ['activity'] });
       queryClient.invalidateQueries({ queryKey: ['reports'] });
+      queryClient.invalidateQueries({ queryKey: ['invoices'] });
       try {
         localStorage.removeItem('hisab_customers_cache');
         localStorage.removeItem('hisab_dashboard_cache');
       } catch {}
-      showToast(result.message || 'Transaction permanently deleted.', 'success');
-      setDeletingTxn(null);
+      showToast(result.message || 'Transaction reversed with audit trail.', 'success');
+      setReversingTxn(null);
     },
     onError: (err) => {
       showToast(getErrorMessage(err), 'error');
-      setDeletingTxn(null);
+      setReversingTxn(null);
     },
   });
 
-  if (loadingCustomer) return <LoadingState message="Opening customer ledger page…" />;
-  if (customerError || !customer) return <ErrorState message="Customer not found." onRetry={refetchCustomer} />;
+  const displayedTxns = transactions ?? cachedTxns;
+  const filteredTxns = useMemo(() => {
+    if (!displayedTxns) return [];
+    if (filterType === 'credit') return displayedTxns.filter((t: Transaction) => t.type === 'credit');
+    if (filterType === 'payment') return displayedTxns.filter((t: Transaction) => t.type === 'payment');
+    return displayedTxns;
+  }, [displayedTxns, filterType]);
+
+  if (loadingCustomer && !customer) return <LoadingState message="Opening customer ledger page…" />;
+  if (customerError && !customer) return <ErrorState message="Customer not found." onRetry={refetchCustomer} />;
+  if (!customer) return <ErrorState message="Customer not found." onRetry={refetchCustomer} />;
 
   const isDue = customer.balance_status === 'due';
-
-  const filteredTxns = transactions?.filter((t: Transaction) => {
-    if (filterType === 'credit') return t.type === 'credit';
-    if (filterType === 'payment') return t.type === 'payment';
-    return true;
-  }) ?? [];
 
   return (
     <div className="space-y-6">
@@ -169,12 +205,12 @@ export function CustomerDetailPage() {
             Edit Customer
           </button>
           <button
-            onClick={() => setShowDelete(true)}
-            className="text-xs font-bold text-rose-700 hover:text-rose-900 hover:underline flex items-center gap-1"
-            id="btn-delete-customer-top"
+            onClick={() => setShowArchive(true)}
+            className="text-xs font-bold text-amber-800 hover:text-amber-950 hover:underline flex items-center gap-1"
+            id="btn-archive-customer-top"
           >
-            <span>🗑️</span>
-            <span>Delete</span>
+            <span>📦</span>
+            <span>Archive</span>
           </button>
         </div>
       </div>
@@ -252,12 +288,12 @@ export function CustomerDetailPage() {
               <span>✏️</span>
             </button>
             <button
-              onClick={() => setShowDelete(true)}
-              className="bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold px-3 py-2 rounded-xl border border-rose-200 shadow-xs flex items-center justify-center gap-1 transition-colors"
-              title="Delete Customer"
-              id="btn-delete-customer-action"
+              onClick={() => setShowArchive(true)}
+              className="bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold px-3 py-2 rounded-xl border border-amber-200 shadow-xs flex items-center justify-center gap-1 transition-colors"
+              title="Archive Customer"
+              id="btn-archive-customer-action"
             >
-              <span>🗑️</span>
+              <span>📦</span>
               <span className="hidden sm:inline">Delete</span>
             </button>
           </div>
@@ -287,6 +323,9 @@ export function CustomerDetailPage() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <h2 className="text-lg font-black font-serif text-stone-900">Transaction History</h2>
+            {fetchingTxns && displayedTxns && displayedTxns.length > 0 && (
+              <span className="text-[10px] font-bold text-stone-500 animate-pulse">Syncing…</span>
+            )}
             <button
               onClick={() => setShowBillModal(true)}
               className="bg-parchment-200 hover:bg-parchment-300 text-stone-800 text-xs font-bold px-2.5 py-1 rounded-xl border border-parchment-300 shadow-xs flex items-center gap-1 cursor-pointer transition-colors"
@@ -326,10 +365,10 @@ export function CustomerDetailPage() {
           </div>
         </div>
 
-        {loadingTxns && <LoadingState message="Loading transactions…" />}
-        {txnsError && <ErrorState message="Couldn't load transaction history." />}
+        {loadingTxns && !displayedTxns && <LoadingState message="Loading transactions…" />}
+        {txnsError && !displayedTxns && <ErrorState message="Couldn't load transaction history." />}
 
-        {!loadingTxns && !txnsError && (
+        {(!loadingTxns || !!displayedTxns) && (!txnsError || !!displayedTxns) && (
           filteredTxns.length === 0 ? (
             <EmptyState
               title="No entries found"
@@ -337,15 +376,16 @@ export function CustomerDetailPage() {
             />
           ) : (
             <div className="bg-parchment-50 rounded-2xl border-2 border-parchment-300 shadow-md overflow-hidden bg-paper-lines">
-              {/* Mobile Cards for Transactions (< md) */}
-              <div className="block md:hidden divide-y divide-parchment-200">
+              {/* Mobile Cards for Transactions (< md) — mount only on mobile to halve Android DOM nodes */}
+              {!isDesktop && (
+              <div className="divide-y divide-parchment-200">
                 {filteredTxns.map((t: Transaction) => {
                   const isCredit = t.type === 'credit';
                   return (
                     <div
                       key={t.id}
                       onClick={() => navigate(`/transactions/${t.id}`)}
-                      className="p-4 hover:bg-parchment-100 cursor-pointer transition-colors space-y-1.5"
+                      className="cv-row p-4 hover:bg-parchment-100 cursor-pointer transition-colors space-y-1.5"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 flex-1">
@@ -359,10 +399,10 @@ export function CustomerDetailPage() {
                           </p>
                           <div className="text-[11px] text-stone-500 font-mono mt-0.5 flex items-center gap-2 flex-wrap">
                             <span>📅 {t.transaction_date}</span>
-                            {t.created_at && (
+                            {(t.transaction_time || t.created_at) && (
                               <span className="inline-flex items-center gap-1 text-[10px] font-sans font-semibold text-stone-700 bg-parchment-200 px-1.5 py-0.5 rounded border border-parchment-300">
                                 <span>🕒</span>
-                                <span>{formatTime(t.created_at)}</span>
+                                <span>{formatTransactionTime(t.transaction_time, t.created_at)}</span>
                               </span>
                             )}
                           </div>
@@ -391,17 +431,19 @@ export function CustomerDetailPage() {
                                 <span>Bill</span>
                               </button>
                             )}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setDeletingTxn(t);
-                              }}
-                              className="p-1.5 text-stone-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors ml-1"
-                              title="Delete transaction permanently"
-                            >
-                              <span className="text-xs">🗑️</span>
-                            </button>
+                            {!t.is_reversed && t.type !== 'reversal' && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setReversingTxn(t);
+                                }}
+                                className="p-1.5 text-stone-500 hover:text-amber-800 hover:bg-amber-50 rounded-lg transition-colors ml-1"
+                                title="Reverse transaction (keep audit trail)"
+                              >
+                                <span className="text-xs font-bold">↺</span>
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -409,9 +451,11 @@ export function CustomerDetailPage() {
                   );
                 })}
               </div>
+              )}
 
-              {/* Desktop Table View (>= md) */}
-              <div className="hidden md:block overflow-x-auto">
+              {/* Desktop Table View (>= md) — mount only on desktop */}
+              {isDesktop && (
+              <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
                     <tr className="border-b-2 border-parchment-300 text-stone-600 font-bold font-serif uppercase tracking-wider">
@@ -434,10 +478,10 @@ export function CustomerDetailPage() {
                         >
                           <td className="py-3 px-4 text-stone-600 font-mono text-[11px]">
                             <div className="font-bold text-stone-900">{t.transaction_date}</div>
-                            {t.created_at && (
+                            {(t.transaction_time || t.created_at) && (
                               <div className="text-[10px] text-stone-500 font-sans flex items-center gap-1 mt-0.5">
                                 <span>🕒</span>
-                                <span>{formatTime(t.created_at)}</span>
+                                <span>{formatTransactionTime(t.transaction_time, t.created_at)}</span>
                               </div>
                             )}
                           </td>
@@ -462,14 +506,16 @@ export function CustomerDetailPage() {
                                   <span>Bill</span>
                                 </button>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => setDeletingTxn(t)}
-                                className="p-1.5 text-stone-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors"
-                                title="Delete transaction permanently"
-                              >
-                                <span className="text-sm">🗑️</span>
-                              </button>
+                              {!t.is_reversed && t.type !== 'reversal' && (
+                                <button
+                                  type="button"
+                                  onClick={() => setReversingTxn(t)}
+                                  className="p-1.5 text-stone-500 hover:text-amber-800 hover:bg-amber-50 rounded-lg transition-colors"
+                                  title="Reverse transaction (keep audit trail)"
+                                >
+                                  <span className="text-sm font-bold">↺</span>
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -478,67 +524,86 @@ export function CustomerDetailPage() {
                   </tbody>
                 </table>
               </div>
+              )}
             </div>
           )
         )}
       </div>
 
-      {/* Quick Transaction Modal */}
-      <QuickTransactionModal
-        key={`${id}-${quickTxnModal.type || 'credit'}-${quickTxnModal.open}`}
-        isOpen={quickTxnModal.open}
-        onClose={() => setQuickTxnModal({ open: false })}
-        defaultCustomerId={id}
-        defaultType={quickTxnModal.type}
-      />
-
-      {/* WhatsApp Payment Reminder Modal */}
-      <WhatsAppReminderModal
-        isOpen={showWhatsAppModal}
-        onClose={() => setShowWhatsAppModal(false)}
-        customerName={customer.name}
-        customerPhone={customer.phone}
-        dueAmount={customer.balance}
-        shopName={user?.name || 'HisabPoint Ledger'}
-      />
-
-      {/* Send Transaction History as Bill Modal */}
-      {customer && (
-        <SendTransactionBillModal
-          isOpen={showBillModal}
-          onClose={() => setShowBillModal(false)}
-          customer={customer}
-          transactions={transactions || []}
-          shopName={user?.name || 'HisabPoint Ledger'}
-          business={business}
-        />
+      {/* Quick Transaction Modal (lazy & mounted only when opened) */}
+      {quickTxnModal.open && (
+        <Suspense fallback={null}>
+          <QuickTransactionModal
+            key={`${id}-${quickTxnModal.type || 'credit'}-${quickTxnModal.open}`}
+            isOpen={quickTxnModal.open}
+            onClose={() => setQuickTxnModal({ open: false })}
+            defaultCustomerId={id}
+            defaultType={quickTxnModal.type}
+          />
+        </Suspense>
       )}
 
-      {/* Bill Period & Days Selector Modal */}
+      {/* WhatsApp Payment Reminder Modal (lazy & mounted only when opened) */}
+      {showWhatsAppModal && (
+        <Suspense fallback={null}>
+          <WhatsAppReminderModal
+            isOpen={showWhatsAppModal}
+            onClose={() => setShowWhatsAppModal(false)}
+            customerName={customer.name}
+            customerPhone={customer.phone}
+            dueAmount={customer.balance}
+            shopName={user?.name || 'HisabPoint Ledger'}
+          />
+        </Suspense>
+      )}
+
+      {/* Send Transaction History as Bill Modal (lazy & mounted only when opened) */}
+      {showBillModal && (
+        <Suspense fallback={null}>
+          <SendTransactionBillModal
+            isOpen={showBillModal}
+            onClose={() => setShowBillModal(false)}
+            customer={customer}
+            transactions={displayedTxns || []}
+            shopName={user?.name || 'HisabPoint Ledger'}
+            business={business}
+          />
+        </Suspense>
+      )}
+
+      {/* Bill Period & Days Selector Modal (lazy & mounted only when opened) */}
       {showBillPeriodModal && (
-        <GenerateBillPeriodModal
-          isOpen={showBillPeriodModal}
-          onClose={() => setShowBillPeriodModal(false)}
-          customer={customer}
-          transactions={transactions || []}
-          onProceed={(fromDate, toDate, daysCount) => {
-            setShowBillPeriodModal(false);
-            navigate(`/invoices/new?customer=${id}&from=${fromDate}&to=${toDate}&days=${daysCount}`);
-          }}
-          onProceedBlank={() => {
-            setShowBillPeriodModal(false);
-            navigate(`/invoices/new?customer=${id}`);
-          }}
-        />
+        <Suspense fallback={null}>
+          <GenerateBillPeriodModal
+            isOpen={showBillPeriodModal}
+            onClose={() => setShowBillPeriodModal(false)}
+            customer={customer}
+            transactions={displayedTxns || []}
+            onProceed={(fromDate, toDate, daysCount) => {
+              setShowBillPeriodModal(false);
+              navigate(`/invoices/new?customer=${id}&from=${fromDate}&to=${toDate}&days=${daysCount}`);
+            }}
+            onProceedBlank={() => {
+              setShowBillPeriodModal(false);
+              navigate(`/invoices/new?customer=${id}`);
+            }}
+          />
+        </Suspense>
       )}
 
-      {/* Dynamic UPI QR Code Modal */}
-      <UpiQrModal
-        isOpen={showUpiModal}
-        onClose={() => setShowUpiModal(false)}
-        customerName={customer.name}
-        amount={customer.balance}
-      />
+      {/* Dynamic UPI QR Code Modal (lazy & mounted only when opened) */}
+      {showUpiModal && (
+        <Suspense fallback={null}>
+          <UpiQrModal
+            isOpen={showUpiModal}
+            onClose={() => setShowUpiModal(false)}
+            customerName={customer.name}
+            amount={customer.balance}
+            upiId={business?.upi_id || undefined}
+            shopName={business?.shop_name || user?.name || 'HisabPoint Ledger'}
+          />
+        </Suspense>
+      )}
 
       <ConfirmDialog
         isOpen={showArchive}
@@ -551,31 +616,15 @@ export function CustomerDetailPage() {
         confirmVariant="danger"
       />
 
-      {/* Delete Customer Confirmation Modal */}
+      {/* Reverse Transaction Confirmation Modal */}
       <ConfirmDialog
-        isOpen={showDelete}
-        onClose={() => setShowDelete(false)}
-        onConfirm={() => deleteMutation.mutate()}
-        loading={deleteMutation.isPending}
-        title="Delete customer permanently?"
-        message={
-          isDue
-            ? `⚠️ WARNING: ${customer.name} has an outstanding due balance of ₹${customer.balance}. Deleting this customer will permanently erase this customer and all associated ledger transaction history. This action cannot be undone.`
-            : `Are you sure you want to delete ${customer.name}? This will permanently remove the customer and all associated ledger transactions. This action cannot be undone.`
-        }
-        confirmLabel="Delete Permanently"
-        confirmVariant="danger"
-      />
-
-      {/* Delete Transaction Confirmation Modal */}
-      <ConfirmDialog
-        isOpen={!!deletingTxn}
-        onClose={() => setDeletingTxn(null)}
-        onConfirm={() => deletingTxn && deleteTxnMutation.mutate(deletingTxn.id)}
-        loading={deleteTxnMutation.isPending}
-        title="Permanently Delete Entry?"
-        message={`Are you sure you want to permanently delete this ${deletingTxn?.type || ''} entry of ${deletingTxn ? formatCurrency(deletingTxn.amount) : ''}? It will be completely removed and leave no history in your records. The customer balance will automatically update. This action cannot be undone.`}
-        confirmLabel="Yes, Delete Permanently"
+        isOpen={!!reversingTxn}
+        onClose={() => setReversingTxn(null)}
+        onConfirm={() => reversingTxn && reverseTxnMutation.mutate(reversingTxn.id)}
+        loading={reverseTxnMutation.isPending}
+        title="Reverse transaction?"
+        message={`Create an audit-safe reversal for this ${reversingTxn?.type || ''} entry of ${reversingTxn ? formatCurrency(reversingTxn.amount) : ''}? The original entry stays in history for audit clarity.`}
+        confirmLabel="Yes, Reverse"
         confirmVariant="danger"
       />
     </div>

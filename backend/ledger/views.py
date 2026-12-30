@@ -36,7 +36,7 @@ class CustomerTransactionListCreateView(generics.ListCreateAPIView):
         return (
             Transaction.objects
             .filter(customer=customer)
-            .select_related("reversal_of")
+            .select_related("customer", "reversal_of")
             .prefetch_related("reversals")
             .order_by("-transaction_date", "-created_at")
         )
@@ -82,7 +82,7 @@ class TransactionDetailView(generics.RetrieveUpdateDestroyAPIView):
     """
     GET    /api/transactions/{id}/  — transaction detail
     PATCH  /api/transactions/{id}/  — update description/date (not type/amount)
-    DELETE /api/transactions/{id}/  — permanently delete transaction and leave no history
+    DELETE /api/transactions/{id}/  — blocked to preserve immutable audit trail
     """
 
     serializer_class = TransactionSerializer
@@ -125,25 +125,16 @@ class TransactionDetailView(generics.RetrieveUpdateDestroyAPIView):
         return Response(serializer.data)
 
     def destroy(self, request, *args, **kwargs):
-        txn = self.get_object()
-        customer = txn.customer
-
-        with db_transaction.atomic():
-            # If this transaction has reversals, delete them too so no trace or history remains
-            Transaction.objects.filter(reversal_of=txn).delete()
-            # If linked to an invoice, clear the reference
-            if hasattr(txn, "invoice") and txn.invoice:
-                txn.invoice.ledger_transaction = None
-                txn.invoice.save(update_fields=["ledger_transaction"])
-            txn.delete()
-
-        new_balance = calculate_balance(customer)
+        # Verify object exists and belongs to the authenticated user (returns 404 on cross-tenant ID)
+        self.get_object()
         return Response(
             {
-                "message": "Transaction permanently deleted.",
-                "balance": str(new_balance),
+                "message": (
+                    "Transactions are immutable and cannot be deleted. "
+                    "Use POST /api/transactions/{id}/reverse/ to record an audit-safe reversal."
+                )
             },
-            status=status.HTTP_200_OK,
+            status=status.HTTP_405_METHOD_NOT_ALLOWED,
         )
 
 
@@ -178,28 +169,35 @@ def reverse_transaction_view(request, pk):
 
 class TransactionListView(generics.ListAPIView):
     """
-    GET /api/transactions/ — shop-wide recent activity for authenticated shopkeeper
+    GET /api/transactions/ — paginated shop-wide activity for authenticated shopkeeper.
+    Supports optional ?limit= (capped at 200) for compact previews; otherwise uses StandardPagination.
     """
+    from common.pagination import StandardPagination
+
     permission_classes = [IsAuthenticated]
     serializer_class = TransactionSerializer
+    pagination_class = StandardPagination
 
     def get_queryset(self):
         from customers.models import CustomerStatus
-        limit = self.request.query_params.get("limit")
-        limit_val = 100
-        if limit:
-            try:
-                parsed = int(limit)
-                if parsed > 0:
-                    limit_val = min(parsed, 100)
-            except ValueError:
-                pass
-
         return (
             Transaction.objects
             .filter(customer__user=self.request.user, customer__status=CustomerStatus.ACTIVE)
             .select_related("customer", "reversal_of")
             .prefetch_related("reversals")
-            .order_by("-transaction_date", "-created_at")[:limit_val]
+            .order_by("-transaction_date", "-created_at")
         )
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        limit = request.query_params.get("limit")
+        if limit and not request.query_params.get("page"):
+            try:
+                parsed = int(limit)
+                if parsed > 0:
+                    serializer = self.get_serializer(queryset[:min(parsed, 200)], many=True)
+                    return Response(serializer.data)
+            except ValueError:
+                pass
+        return super().list(request, *args, **kwargs)
 

@@ -68,6 +68,7 @@ class SupplierTransaction(models.Model):
     bill_number = models.CharField(max_length=100, blank=True, default="")
     description = models.CharField(max_length=500, blank=True, default="")
     transaction_date = models.DateField()
+    transaction_time = models.TimeField(null=True, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,

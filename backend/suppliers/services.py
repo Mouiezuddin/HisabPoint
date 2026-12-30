@@ -141,6 +141,17 @@ def create_supplier_transaction(
     if not transaction_date:
         transaction_date = timezone.localdate()
 
+    t_obj = None
+    if transaction_time:
+        if isinstance(transaction_time, str) and transaction_time.strip():
+            try:
+                parts = [int(p) for p in transaction_time.strip().split(":")[:3]]
+                t_obj = datetime.time(*parts)
+            except (ValueError, TypeError):
+                t_obj = None
+        elif isinstance(transaction_time, datetime.time):
+            t_obj = transaction_time
+
     txn = SupplierTransaction.objects.create(
         supplier=supplier,
         type=transaction_type,
@@ -148,26 +159,9 @@ def create_supplier_transaction(
         bill_number=bill_number or "",
         description=description or "",
         transaction_date=transaction_date,
+        transaction_time=t_obj,
         created_by=created_by,
     )
-
-    if transaction_time:
-        t_obj = None
-        if isinstance(transaction_time, str) and transaction_time.strip():
-            try:
-                parts = [int(p) for p in transaction_time.strip().split(":")[:3]]
-                t_obj = datetime.time(*parts)
-            except Exception:
-                t_obj = None
-        elif isinstance(transaction_time, datetime.time):
-            t_obj = transaction_time
-
-        if t_obj:
-            dt = datetime.datetime.combine(transaction_date, t_obj)
-            if timezone.is_naive(dt):
-                dt = timezone.make_aware(dt)
-            SupplierTransaction.objects.filter(id=txn.id).update(created_at=dt)
-            txn.refresh_from_db()
 
     return txn
 
@@ -175,20 +169,27 @@ def create_supplier_transaction(
 @db_transaction.atomic
 def reverse_supplier_transaction(original_transaction, created_by):
     """Create an audit-safe reversal record for a supplier transaction."""
-    if original_transaction.type == SupplierTransactionType.REVERSAL:
+    locked = (
+        SupplierTransaction.objects
+        .select_for_update()
+        .select_related("supplier")
+        .get(pk=original_transaction.pk)
+    )
+
+    if locked.type == SupplierTransactionType.REVERSAL:
         raise ValueError("Cannot reverse a reversal transaction.")
 
-    if original_transaction.reversals.exists():
+    if locked.reversals.exists():
         raise ValueError("This transaction has already been reversed.")
 
     reversal = SupplierTransaction.objects.create(
-        supplier=original_transaction.supplier,
+        supplier=locked.supplier,
         type=SupplierTransactionType.REVERSAL,
-        amount=original_transaction.amount,
-        bill_number=original_transaction.bill_number,
-        description=f"Reversal of: {original_transaction.description or original_transaction.type}",
-        transaction_date=original_transaction.transaction_date,
+        amount=locked.amount,
+        bill_number=locked.bill_number,
+        description=f"Reversal of: {locked.description or locked.type}",
+        transaction_date=locked.transaction_date,
         created_by=created_by,
-        reversal_of=original_transaction,
+        reversal_of=locked,
     )
     return reversal

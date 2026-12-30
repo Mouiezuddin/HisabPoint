@@ -75,9 +75,16 @@ export function RegisterPage() {
     setGoogleLoading(true);
     setServerError('');
     try {
-      await loginWithGoogle(credentialResponse.credential);
-      trackSignUp('google');
-      navigate('/', { replace: true });
+      const res = await loginWithGoogle(credentialResponse.credential);
+      if (res && res['2fa_required'] && res.pre_auth_token) {
+        navigate('/login', {
+          replace: true,
+          state: { twoFaPending: true, preAuthToken: res.pre_auth_token },
+        });
+      } else {
+        trackSignUp('google');
+        navigate('/', { replace: true });
+      }
     } catch (err) {
       setServerError(getErrorMessage(err));
     } finally {

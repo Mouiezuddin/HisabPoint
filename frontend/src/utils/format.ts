@@ -83,6 +83,28 @@ export function formatTime(dateStrOrIso?: string): string {
 }
 
 /**
+ * Display explicit business transaction_time (HH:MM[:SS]) when recorded,
+ * falling back to audit created_at timestamp for older entries.
+ */
+export function formatTransactionTime(timeStr?: string | null, createdAtIso?: string): string {
+  if (timeStr) {
+    const parts = timeStr.split(':');
+    const hours = parseInt(parts[0], 10);
+    const minutes = parseInt(parts[1], 10);
+    if (!isNaN(hours) && !isNaN(minutes)) {
+      const dummy = new Date();
+      dummy.setHours(hours, minutes, 0, 0);
+      return dummy.toLocaleTimeString('en-IN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      });
+    }
+  }
+  return formatTime(createdAtIso);
+}
+
+/**
  * Return greeting based on current hour.
  */
 export function getGreeting(): string {

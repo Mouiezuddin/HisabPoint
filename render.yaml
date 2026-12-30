@@ -26,4 +26,12 @@ services:
         value: "3.12"
       - key: GOOGLE_CLIENT_ID
         value: 936456474682-ilijsok5msld8s17jdiccrddshfuimu0.apps.googleusercontent.com
+      - key: VAPID_PUBLIC_KEY
+        sync: false  # Generate with: python manage.py generate_vapid_keys
+      - key: VAPID_PRIVATE_KEY
+        sync: false  # Generate with: python manage.py generate_vapid_keys
+      - key: VAPID_SUBJECT
+        value: mailto:support@hisabpoint.app
+      - key: NOTIFICATION_CRON_SECRET
+        generateValue: true
 

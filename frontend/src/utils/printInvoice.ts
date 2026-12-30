@@ -389,7 +389,6 @@ export function generateInvoiceHtml(invoice: Invoice, business?: BusinessProfile
       padding: 8px 10px;
       border-right: 1px solid #0f172a;
       display: flex;
-      flex-col;
       flex-direction: column;
       justify-content: space-between;
       gap: 8px;
@@ -692,14 +691,16 @@ export function generateInvoiceHtml(invoice: Invoice, business?: BusinessProfile
           </div>
         ` : ''}
 
+        ${business?.upi_id?.trim() ? `
         <div class="upi-box">
           <div class="upi-box-header">
             <span>Scan & Pay via UPI</span>
             <span class="upi-badge">Instant Settlement</span>
           </div>
-          <p>UPI ID: <strong class="font-mono">${escapeHtml(business?.phone ? `${business.phone}@upi` : `${shopName.replace(/\s+/g, '').toLowerCase()}@upi`)}</strong></p>
+          <p>UPI ID: <strong class="font-mono">${escapeHtml(business.upi_id.trim())}</strong></p>
           <p style="font-size: 8px; color: #64748b; margin-top: 1px;">Google Pay • PhonePe • Paytm • BHIM UPI</p>
         </div>
+        ` : ''}
 
         <div class="terms-box">
           <p class="terms-title">Terms & Conditions:</p>

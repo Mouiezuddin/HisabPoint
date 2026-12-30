@@ -13,7 +13,7 @@ export function EditCustomerPage() {
   const queryClient = useQueryClient();
   const [form, setForm] = useState({ name: '', phone: '', address: '', notes: '' });
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [showArchiveModal, setShowArchiveModal] = useState(false);
 
   const { data: customer, isLoading } = useQuery({
     queryKey: ['customer', id],
@@ -43,14 +43,14 @@ export function EditCustomerPage() {
     onError: (err) => showToast(getErrorMessage(err), 'error'),
   });
 
-  const deleteMutation = useMutation({
-    mutationFn: () => customerService.delete(id!),
+  const archiveMutation = useMutation({
+    mutationFn: () => customerService.archive(id!),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['customers'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       queryClient.invalidateQueries({ queryKey: ['activity'] });
       queryClient.invalidateQueries({ queryKey: ['reports'] });
-      showToast(`${customer?.name || 'Customer'} deleted.`, 'success');
+      showToast(`${customer?.name || 'Customer'} archived. Audit history preserved.`, 'success');
       navigate('/customers', { replace: true });
     },
     onError: (err) => showToast(getErrorMessage(err), 'error'),
@@ -153,41 +153,41 @@ export function EditCustomerPage() {
         </form>
       </div>
 
-      {/* Danger Zone: Delete Customer */}
-      <div className="bg-rose-50/80 rounded-2xl p-6 border-2 border-rose-200 shadow-sm space-y-3">
+      {/* Archive Customer */}
+      <div className="bg-amber-50/80 rounded-2xl p-6 border-2 border-amber-200 shadow-sm space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h2 className="text-sm font-bold text-rose-900 font-serif flex items-center gap-1.5">
-              <span>⚠️</span>
-              <span>Danger Zone</span>
+            <h2 className="text-sm font-bold text-amber-950 font-serif flex items-center gap-1.5">
+              <span>📦</span>
+              <span>Archive Customer</span>
             </h2>
-            <p className="text-xs text-rose-700 mt-1">
-              Permanently delete this customer and all their ledger transaction history.
+            <p className="text-xs text-amber-900 mt-1">
+              Hide this customer from active lists while keeping their full ledger history intact and auditable.
             </p>
           </div>
           <button
             type="button"
-            onClick={() => setShowDeleteModal(true)}
-            className="bg-rose-700 hover:bg-rose-800 text-white font-bold px-4 py-2.5 text-xs rounded-xl shadow-md transition-all active:scale-95 whitespace-nowrap self-start sm:self-auto"
-            id="btn-delete-customer-danger"
+            onClick={() => setShowArchiveModal(true)}
+            className="bg-amber-700 hover:bg-amber-800 text-white font-bold px-4 py-2.5 text-xs rounded-xl shadow-md transition-all active:scale-95 whitespace-nowrap self-start sm:self-auto"
+            id="btn-archive-customer"
           >
-            🗑️ Delete Customer
+            📦 Archive Customer
           </button>
         </div>
       </div>
 
       <ConfirmDialog
-        isOpen={showDeleteModal}
-        onClose={() => setShowDeleteModal(false)}
-        onConfirm={() => deleteMutation.mutate()}
-        loading={deleteMutation.isPending}
-        title="Delete customer permanently?"
+        isOpen={showArchiveModal}
+        onClose={() => setShowArchiveModal(false)}
+        onConfirm={() => archiveMutation.mutate()}
+        loading={archiveMutation.isPending}
+        title="Archive customer?"
         message={
           customer?.balance_status === 'due'
-            ? `⚠️ WARNING: ${customer.name} has an outstanding due balance of ₹${customer.balance}. Deleting this customer will permanently erase this customer and all associated ledger transaction history. This action cannot be undone.`
-            : `Are you sure you want to delete ${customer?.name || 'this customer'}? This will permanently remove the customer and all associated ledger transactions. This action cannot be undone.`
+            ? `${customer.name} has an outstanding due balance of ₹${customer.balance}. Archiving hides them from active lists while preserving all ledger records intact.`
+            : `Archive ${customer?.name || 'this customer'}? All ledger history remains preserved and can be restored later.`
         }
-        confirmLabel="Delete Permanently"
+        confirmLabel="Archive Customer"
         confirmVariant="danger"
       />
     </div>

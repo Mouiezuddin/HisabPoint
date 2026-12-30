@@ -123,10 +123,17 @@ class CustomerTestCase(TestCase):
 
         self.assertEqual(Transaction.objects.filter(customer=customer).count(), 2)
 
+        # Immutable ledger: customers with transaction history cannot be hard-deleted
         res = client.delete(f"/api/customers/{customer.id}/")
-        self.assertEqual(res.status_code, status.HTTP_200_OK)
-        self.assertFalse(Customer.objects.filter(id=customer.id).exists())
-        self.assertEqual(Transaction.objects.filter(customer=customer).count(), 0)
+        self.assertEqual(res.status_code, status.HTTP_409_CONFLICT)
+        self.assertTrue(Customer.objects.filter(id=customer.id).exists())
+        self.assertEqual(Transaction.objects.filter(customer=customer).count(), 2)
+
+        # Archiving preserves both customer and transactions
+        archive_res = client.post(f"/api/customers/{customer.id}/archive/")
+        self.assertEqual(archive_res.status_code, status.HTTP_200_OK)
+        customer.refresh_from_db()
+        self.assertEqual(customer.status, CustomerStatus.ARCHIVED)
 
     def test_delete_customer_wrong_user_raises_404(self):
         from rest_framework.test import APIClient

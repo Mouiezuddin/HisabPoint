@@ -9,39 +9,76 @@ Rules enforced:
 5. Invoice numbers are sequential per user.
 """
 from decimal import Decimal, ROUND_HALF_UP
-from django.db import transaction as db_transaction
-from django.db.models import Max
+from django.db import IntegrityError, transaction as db_transaction
 
-from .models import Invoice, InvoiceItem, InvoiceStatus, PaymentMode
+from .models import Invoice, InvoiceItem, InvoiceSequence, InvoiceStatus, PaymentMode
 from ledger.models import TransactionType
 from ledger.services import create_transaction, reverse_transaction
 
 
-def get_next_invoice_number(user, prefix="RP-"):
-    """
-    Derive the next sequential invoice number for a user.
-    Format: RP-000001, RP-000002, ... (preserves INV- series if already in use).
-    """
+def _parse_invoice_sequence(num):
+    if not num:
+        return None
+    for p in ("RP-", "INV-"):
+        if num.startswith(p):
+            try:
+                return p, int(num[len(p):])
+            except (ValueError, IndexError):
+                return None
+    return None
+
+
+def _scan_existing_max_sequence(user, default_prefix="RP-"):
     invoices = Invoice.objects.filter(user=user).values_list("invoice_number", flat=True)
     max_seq = 0
-    detected_prefix = prefix
+    detected_prefix = default_prefix
     for num in invoices:
-        if not num:
-            continue
-        for p in ("RP-", "INV-"):
-            if num.startswith(p):
-                try:
-                    seq = int(num[len(p):])
-                    if seq > max_seq:
-                        max_seq = seq
-                        detected_prefix = p
-                except (ValueError, IndexError):
-                    pass
+        parsed = _parse_invoice_sequence(num)
+        if parsed and parsed[1] > max_seq:
+            detected_prefix, max_seq = parsed
+    return detected_prefix, max_seq
 
-    next_seq = max_seq + 1
-    if detected_prefix == "INV-":
-        return f"INV-{next_seq:04d}"
-    return f"RP-{next_seq:06d}"
+
+def _format_invoice_number(prefix, seq):
+    if prefix == "INV-":
+        return f"INV-{seq:04d}"
+    return f"{prefix}{seq:06d}"
+
+
+def _get_locked_sequence(user, default_prefix="RP-"):
+    seq_obj = InvoiceSequence.objects.select_for_update().filter(user=user).first()
+    if seq_obj is not None:
+        return seq_obj
+    detected_prefix, max_seq = _scan_existing_max_sequence(user, default_prefix=default_prefix)
+    try:
+        with db_transaction.atomic():
+            return InvoiceSequence.objects.create(
+                user=user,
+                prefix=detected_prefix,
+                last_number=max_seq,
+            )
+    except IntegrityError:
+        return InvoiceSequence.objects.select_for_update().get(user=user)
+
+
+def _allocate_next_invoice_number(user, prefix="RP-"):
+    """Atomically increment and return the next sequential invoice number."""
+    seq_obj = _get_locked_sequence(user, default_prefix=prefix)
+    seq_obj.last_number += 1
+    seq_obj.save(update_fields=["last_number", "updated_at"])
+    return _format_invoice_number(seq_obj.prefix, seq_obj.last_number)
+
+
+def get_next_invoice_number(user, prefix="RP-"):
+    """
+    Non-mutating preview of the next sequential invoice number for a user.
+    Format: RP-000001, RP-000002, ... (preserves INV- series if already in use).
+    """
+    seq_obj = InvoiceSequence.objects.filter(user=user).first()
+    if seq_obj is not None:
+        return _format_invoice_number(seq_obj.prefix, seq_obj.last_number + 1)
+    detected_prefix, max_seq = _scan_existing_max_sequence(user, default_prefix=prefix)
+    return _format_invoice_number(detected_prefix, max_seq + 1)
 
 
 def _quantize(value):
@@ -77,8 +114,22 @@ def create_invoice(
     if not items or len(items) == 0:
         raise ValueError("At least one item is required.")
 
+    if ledger_transaction:
+        if ledger_transaction.customer.user_id != user.id:
+            raise ValueError("Linked transaction does not belong to this merchant.")
+        if customer and ledger_transaction.customer_id != customer.id:
+            raise ValueError("Linked transaction does not belong to the selected customer.")
+
     if not invoice_number:
-        invoice_number = get_next_invoice_number(user)
+        invoice_number = _allocate_next_invoice_number(user)
+    else:
+        parsed = _parse_invoice_sequence(invoice_number)
+        if parsed:
+            seq_obj = _get_locked_sequence(user, default_prefix=parsed[0])
+            if parsed[1] > seq_obj.last_number:
+                seq_obj.last_number = parsed[1]
+                seq_obj.prefix = parsed[0]
+                seq_obj.save(update_fields=["prefix", "last_number", "updated_at"])
 
     # Use customer info as snapshot if customer is linked
     if customer:
@@ -111,13 +162,20 @@ def create_invoice(
             line_amount = _quantize(qty * price)
             unit = item_data.get("unit") or "pcs"
         elif amount_raw is not None and str(amount_raw) != "":
-            # Backward compatibility for legacy transactions without inventing fake qty/unit_price
             line_amount = _quantize(amount_raw)
             if line_amount <= 0:
                 raise ValueError(f"Item '{name}' amount must be greater than ₹0.")
-            qty = None
-            price = None
-            unit = item_data.get("unit") or ""
+            if qty_raw is not None and str(qty_raw) != "":
+                qty = _quantize(qty_raw)
+                if qty <= 0:
+                    raise ValueError(f"Item '{name}' quantity must be greater than 0.")
+                price = None
+                unit = item_data.get("unit") or "pcs"
+            else:
+                # Backward compatibility for legacy transactions without inventing fake qty/unit_price
+                qty = None
+                price = None
+                unit = item_data.get("unit") or ""
         elif price_raw is not None and str(price_raw) != "":
             line_amount = _quantize(price_raw)
             if line_amount <= 0:
@@ -249,13 +307,13 @@ def cancel_invoice(invoice, user):
     if invoice.user != user:
         raise ValueError("You do not have permission to cancel this invoice.")
 
-    # Reverse linked ledger transaction if it exists
-    if invoice.ledger_transaction:
-        try:
-            reverse_transaction(invoice.ledger_transaction, created_by=user)
-        except ValueError:
-            # Transaction may have already been reversed
-            pass
+    # Reverse linked ledger transaction if it exists and has not already been reversed
+    if invoice.ledger_transaction and not invoice.ledger_transaction.reversals.exists():
+        reverse_transaction(
+            invoice.ledger_transaction,
+            created_by=user,
+            sync_invoice=False,
+        )
 
     invoice.payment_status = InvoiceStatus.CANCELLED
     invoice.save(update_fields=["payment_status", "updated_at"])

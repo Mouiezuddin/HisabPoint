@@ -38,7 +38,6 @@ export function QuickTransactionModal({
   const [itemName, setItemName] = useState('');
   const [date, setDate] = useState(todayAsInputDate());
   const [time, setTime] = useState(todayAsInputTime());
-  const [notes, setNotes] = useState('');
   const [amountError, setAmountError] = useState('');
   const [customerSearch, setCustomerSearch] = useState('');
 
@@ -49,7 +48,7 @@ export function QuickTransactionModal({
       setTxnType(defaultType || 'credit');
       setAmount('');
       setItemName('');
-      setNotes('');
+      setCustomerSearch('');
       setAmountError('');
       setDate(todayAsInputDate());
       setTime(todayAsInputTime());
@@ -126,10 +125,12 @@ export function QuickTransactionModal({
     await saveTransactionLocal(tempTxn);
 
     if (customer) {
+      const parsedBal = parseFloat(newBal);
+      const nextStatus: BalanceStatus = parsedBal > 0 ? 'due' : parsedBal < 0 ? 'advance' : 'settled';
       const updatedCust: CustomerListItem = {
         ...customer,
         balance: newBal,
-        balance_status: parseFloat(newBal) > 0 ? ('due' as BalanceStatus) : ('settled' as BalanceStatus),
+        balance_status: nextStatus,
       };
       await saveCustomerLocal(updatedCust);
     }
@@ -146,12 +147,14 @@ export function QuickTransactionModal({
 
     queryClient.setQueryData<CustomerListItem[]>(['customers', ''], (old) => {
       if (!old) return old;
+      const parsedBal = parseFloat(newBal);
+      const nextStatus: BalanceStatus = parsedBal > 0 ? 'due' : parsedBal < 0 ? 'advance' : 'settled';
       return old.map((c) =>
         c.id === activeCustomerId
           ? {
               ...c,
               balance: newBal,
-              balance_status: parseFloat(newBal) > 0 ? ('due' as BalanceStatus) : ('settled' as BalanceStatus),
+              balance_status: nextStatus,
             }
           : c
       );
@@ -230,7 +233,7 @@ export function QuickTransactionModal({
   function resetForm() {
     setAmount('');
     setItemName('');
-    setNotes('');
+    setCustomerSearch('');
     setAmountError('');
     setTime(todayAsInputTime());
   }
@@ -247,7 +250,7 @@ export function QuickTransactionModal({
       return;
     }
     setAmountError('');
-    const fullDesc = itemName.trim() || notes.trim() || (txnType === 'credit' ? 'Credit Purchase' : 'Payment Received');
+    const fullDesc = itemName.trim() || (txnType === 'credit' ? 'Credit Purchase' : 'Payment Received');
     mutation.mutate({
       type: txnType,
       amount,
@@ -271,19 +274,29 @@ export function QuickTransactionModal({
               {customers?.find((c) => c.id === defaultCustomerId)?.name || 'Selected Customer'}
             </div>
           ) : (
-            <select
-              value={selectedCustomerId}
-              onChange={(e) => setSelectedCustomerId(e.target.value)}
-              className="input text-xs font-bold"
-              required
-            >
-              <option value="">-- Choose Customer --</option>
-              {customers?.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} {c.id.startsWith('temp-') ? '(Offline)' : ''}
-                </option>
-              ))}
-            </select>
+            <div className="space-y-2">
+              <input
+                type="search"
+                value={customerSearch}
+                onChange={(e) => setCustomerSearch(e.target.value)}
+                placeholder="Search customer by name or phone…"
+                aria-label="Search customer"
+                className="input text-xs"
+              />
+              <select
+                value={selectedCustomerId}
+                onChange={(e) => setSelectedCustomerId(e.target.value)}
+                className="input text-xs font-bold"
+                required
+              >
+                <option value="">-- Choose Customer --</option>
+                {customers?.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} {c.phone ? `(${c.phone})` : ''} {c.id.startsWith('temp-') ? '(Offline)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
           )}
         </div>
 

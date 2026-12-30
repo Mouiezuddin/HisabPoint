@@ -232,7 +232,7 @@ class TransactionDeletionTestCase(TestCase):
         )
         self.today = date.today()
 
-    def test_delete_transaction_removes_entry_and_adjusts_balance(self):
+    def test_delete_transaction_is_blocked_for_immutability(self):
         from rest_framework.test import APIClient
         from rest_framework import status
 
@@ -242,38 +242,39 @@ class TransactionDeletionTestCase(TestCase):
         txn1 = create_transaction(
             self.customer, TransactionType.CREDIT, "1500", "Initial Item", self.today, self.user
         )
-        txn2 = create_transaction(
+        create_transaction(
             self.customer, TransactionType.PAYMENT, "500", "Partial Paid", self.today, self.user
         )
         self.assertEqual(calculate_balance(self.customer), Decimal("1000.00"))
 
-        # Delete txn1 permanently
         res = client.delete(f"/api/transactions/{txn1.id}/")
-        self.assertEqual(res.status_code, status.HTTP_200_OK)
-        self.assertFalse(Transaction.objects.filter(id=txn1.id).exists())
+        self.assertEqual(res.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+        self.assertTrue(Transaction.objects.filter(id=txn1.id).exists())
+        self.assertEqual(calculate_balance(self.customer), Decimal("1000.00"))
 
-        # Balance should now be 0 - 500 = -500.00
-        self.assertEqual(calculate_balance(self.customer), Decimal("-500.00"))
-
-    def test_delete_transaction_cleans_up_reversal_history(self):
+    def test_reverse_transaction_cancels_linked_invoice(self):
+        from billing.models import InvoiceStatus
+        from billing.services import create_invoice
         from rest_framework.test import APIClient
         from rest_framework import status
 
+        invoice = create_invoice(
+            user=self.user,
+            customer=self.customer,
+            customer_name=self.customer.name,
+            invoice_date=self.today,
+            payment_mode="credit",
+            paid_amount=Decimal("0.00"),
+            items=[{"name": "Sugar", "quantity": 2, "unit": "kg", "unit_price": 50}],
+        )
+        self.assertEqual(invoice.payment_status, InvoiceStatus.UNPAID)
+
         client = APIClient()
         client.force_authenticate(user=self.user)
-
-        txn = create_transaction(
-            self.customer, TransactionType.CREDIT, "800", "Item X", self.today, self.user
-        )
-        reversal = reverse_transaction(txn, self.user)
-        self.assertTrue(Transaction.objects.filter(reversal_of=txn).exists())
-
-        # Delete original transaction -> reversal should also be removed with no history left
-        res = client.delete(f"/api/transactions/{txn.id}/")
-        self.assertEqual(res.status_code, status.HTTP_200_OK)
-        self.assertFalse(Transaction.objects.filter(id=txn.id).exists())
-        self.assertFalse(Transaction.objects.filter(id=reversal.id).exists())
-        self.assertEqual(calculate_balance(self.customer), Decimal("0.00"))
+        res = client.post(f"/api/transactions/{invoice.ledger_transaction.id}/reverse/")
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        invoice.refresh_from_db()
+        self.assertEqual(invoice.payment_status, InvoiceStatus.CANCELLED)
 
     def test_create_transaction_with_custom_time(self):
         from rest_framework.test import APIClient
@@ -295,8 +296,32 @@ class TransactionDeletionTestCase(TestCase):
         self.assertEqual(res.status_code, status.HTTP_201_CREATED)
         txn_id = res.data["transaction"]["id"]
         txn = Transaction.objects.get(id=txn_id)
-        from django.utils import timezone
-        local_created = timezone.localtime(txn.created_at)
-        self.assertEqual(local_created.hour, 19)
-        self.assertEqual(local_created.minute, 45)
+        self.assertIsNotNone(txn.transaction_time)
+        self.assertEqual(txn.transaction_time.hour, 19)
+        self.assertEqual(txn.transaction_time.minute, 45)
+        self.assertEqual(res.data["transaction"]["transaction_time"], "19:45:00")
+
+    def test_customer_transactions_list_avoids_n_plus_one_queries(self):
+        from rest_framework.test import APIClient
+        from rest_framework import status
+
+        Transaction.objects.bulk_create([
+            Transaction(
+                customer=self.customer,
+                created_by=self.user,
+                type=TransactionType.CREDIT,
+                amount=Decimal("10.00"),
+                description=f"Item {i}",
+                transaction_date=self.today,
+            )
+            for i in range(25)
+        ])
+
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        # Expect constant O(1) queries (customer lookup, count, txns join customer, reversals prefetch)
+        with self.assertNumQueries(4):
+            res = client.get(f"/api/customers/{self.customer.id}/transactions/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res.json()["results"]), 25)
 

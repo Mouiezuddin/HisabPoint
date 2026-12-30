@@ -41,12 +41,14 @@ LOCAL_APPS = [
     "billing",
     "common",
     "suppliers",
+    "notifications",
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
+    "django.middleware.gzip.GZipMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -127,9 +129,12 @@ REST_FRAMEWORK = {
         "user": "2000/day",
         "auth": "10/minute",
         "login": "5/minute",
+        "login_burst": "30/minute",
         "two_factor": "5/minute",
         "password_reset": "5/minute",
         "email_verify": "3/minute",
+        "notifications_test": "5/minute",
+        "notifications_cron": "30/hour",
     },
 }
 
@@ -157,6 +162,25 @@ else:
 
 CORS_ALLOW_CREDENTIALS = True
 
+# CSRF & Auth Cookie Security
+_csrf_origins_raw = config("CSRF_TRUSTED_ORIGINS", default="").strip()
+if _csrf_origins_raw:
+    CSRF_TRUSTED_ORIGINS = [o.strip() for o in _csrf_origins_raw.split(",") if o.strip()]
+elif "CORS_ALLOWED_ORIGINS" in globals():
+    CSRF_TRUSTED_ORIGINS = [
+        o for o in CORS_ALLOWED_ORIGINS if o.startswith(("http://", "https://"))
+    ]
+
+_cookie_samesite = config("AUTH_COOKIE_SAMESITE", default="Lax").strip().capitalize()
+AUTH_COOKIE_SAMESITE = _cookie_samesite if _cookie_samesite in {"Lax", "Strict", "None"} else "Lax"
+AUTH_COOKIE_ENFORCE_CSRF = config("AUTH_COOKIE_ENFORCE_CSRF", default=True, cast=bool)
+
+# Number of trusted reverse proxies in front of Django (0 in local dev)
+TRUSTED_PROXY_COUNT = config("TRUSTED_PROXY_COUNT", default=0, cast=int)
+
+# Dedicated Fernet key for encrypting TOTP secrets at rest (optional; falls back to SECRET_KEY-derived key)
+TOTP_ENCRYPTION_KEY = config("TOTP_ENCRYPTION_KEY", default="").strip()
+
 # Email
 EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
 DEFAULT_FROM_EMAIL = config("DEFAULT_FROM_EMAIL", default="noreply@ledger.local")
@@ -166,6 +190,13 @@ GOOGLE_CLIENT_ID = config(
     "GOOGLE_CLIENT_ID",
     default="936456474682-ilijsok5msld8s17jdiccrddshfuimu0.apps.googleusercontent.com",
 )
+
+# Web Push (VAPID) & Free Scheduled Cron Trigger
+# Generate keys via: python manage.py generate_vapid_keys
+VAPID_PUBLIC_KEY = config("VAPID_PUBLIC_KEY", default="").strip()
+VAPID_PRIVATE_KEY = config("VAPID_PRIVATE_KEY", default="").strip()
+VAPID_SUBJECT = config("VAPID_SUBJECT", default="mailto:support@hisabpoint.app").strip()
+NOTIFICATION_CRON_SECRET = config("NOTIFICATION_CRON_SECRET", default="").strip()
 
 # Sentry Error Monitoring & Tracing
 SENTRY_DSN = config("SENTRY_DSN", default="")

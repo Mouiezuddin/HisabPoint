@@ -32,7 +32,7 @@ class User(AbstractBaseUser, PermissionsMixin):
     is_staff = models.BooleanField(default=False)
     is_email_verified = models.BooleanField(default=False)
     is_2fa_enabled = models.BooleanField(default=False)
-    totp_secret = models.CharField(max_length=64, blank=True, default="")
+    totp_secret = models.CharField(max_length=255, blank=True, default="")
     recovery_codes = models.JSONField(default=list, blank=True)
     # DPDP Act 2023 Compliance Fields
     dpdp_consent_given = models.BooleanField(default=True)

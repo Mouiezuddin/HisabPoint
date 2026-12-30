@@ -1,15 +1,19 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { Sidebar } from './Sidebar';
 import { DesktopHeader } from './DesktopHeader';
-import { QuickTransactionModal } from '../ui/QuickTransactionModal';
 import { useAuth } from '../../features/auth/AuthContext';
 import { useTheme } from '../../features/theme/ThemeContext';
 import { InstallAppBanner } from '../pwa/InstallAppBanner';
 import { PWAUpdateToast } from '../pwa/PWAUpdateToast';
 import { NetworkStatusIndicator } from '../pwa/NetworkStatusIndicator';
+import { NotificationBell } from '../ui/NotificationBell';
 import { useQueryClient } from '@tanstack/react-query';
 import { customerService } from '../../services/customer.service';
+
+const QuickTransactionModal = lazy(() =>
+  import('../ui/QuickTransactionModal').then((m) => ({ default: m.QuickTransactionModal }))
+);
 
 // Clean 4-item list designed around the central thumb '+' floating action button
 const mobileNavItemsLeft = [
@@ -151,13 +155,21 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
       queryFn: () => customerService.list(),
     });
 
-    // 3. Keep-alive ping directly to /api/health/ to keep Supabase pooler & backend active
-    const apiUrl = import.meta.env.VITE_API_URL || 'https://hisabpoint-c6po.onrender.com';
-    const keepAlive = setInterval(() => {
-      fetch(`${apiUrl}/api/health/`).catch(() => {});
-    }, 4 * 60 * 1000);
+    // 3. Keep-alive ping directly to /api/health/ (normalized so it never becomes /api/api/health/)
+    let rawApiUrl = (import.meta.env.VITE_API_URL || 'https://hisabpoint-c6po.onrender.com').trim();
+    if (rawApiUrl.endsWith('/')) rawApiUrl = rawApiUrl.slice(0, -1);
+    const healthUrl = rawApiUrl.endsWith('/api') ? `${rawApiUrl}/health/` : `${rawApiUrl}/api/health/`;
+    const pingHealth = () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      fetch(healthUrl).catch(() => {});
+    };
+    const warmTimer = setTimeout(pingHealth, 1500);
+    const keepAlive = setInterval(pingHealth, 4 * 60 * 1000);
 
-    return () => clearInterval(keepAlive);
+    return () => {
+      clearTimeout(warmTimer);
+      clearInterval(keepAlive);
+    };
   }, [queryClient]);
 
   return (
@@ -171,8 +183,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
       {/* Desktop Sidebar */}
       <Sidebar onOpenNewEntry={() => setQuickTxnOpen(true)} />
 
-      {/* Main Content Workspace */}
-      <div className="flex-1 flex flex-col min-w-0 bg-parchment-100/90 shadow-2xl">
+      {/* Main Content Workspace (opaque on mobile to avoid full-screen alpha compositing on Android) */}
+      <div className="flex-1 flex flex-col min-w-0 bg-parchment-100 md:bg-parchment-100/90 md:shadow-2xl">
         {/* Desktop Header */}
         <DesktopHeader onOpenNewEntry={() => setQuickTxnOpen(true)} />
 
@@ -184,13 +196,13 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
               alt="HisabPoint Logo"
               className="w-8 h-8 rounded-lg object-contain shadow-sm border border-gold-500/40 bg-[#f7f4ea] flex-shrink-0"
             />
-            <span className="text-xl font-black font-serif gold-emboss tracking-tight">HisabPoint</span>
-            <span className="text-xs font-black bg-gold-500 text-forest-950 px-2 py-0.5 rounded-sm">
+            <span className="text-lg sm:text-xl font-black font-serif gold-emboss tracking-tight">HisabPoint</span>
+            <span className="hidden sm:inline-flex text-xs font-black bg-gold-500 text-forest-950 px-2 py-0.5 rounded-sm">
               खाता
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <button
               onClick={() => navigate('/invoices/new')}
               className="flex items-center gap-1 bg-gradient-to-b from-gold-400 to-gold-600 hover:from-gold-300 hover:to-gold-500 text-forest-950 font-black text-xs px-2.5 py-1.5 rounded-lg border border-amber-300 shadow-sm cursor-pointer active:scale-95"
@@ -203,6 +215,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
               <span>Bill</span>
             </button>
 
+            <NotificationBell variant="mobile" />
+
             <button
               onClick={toggleTheme}
               className="p-2 min-h-[40px] min-w-[40px] bg-forest-900/90 border border-gold-500/50 rounded-full text-xs font-bold text-gold-300 flex items-center justify-center cursor-pointer active:scale-95"
@@ -214,9 +228,10 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
 
             <button
               onClick={() => navigate('/settings')}
-              className="flex items-center gap-2 bg-forest-900/90 border border-gold-500/50 px-3 py-1.5 min-h-[40px] rounded-full text-xs font-bold text-gold-300 cursor-pointer active:scale-95"
+              className="flex items-center gap-2 bg-forest-900/90 border border-gold-500/50 px-2 sm:px-3 py-1.5 min-h-[40px] min-w-[40px] justify-center rounded-full text-xs font-bold text-gold-300 cursor-pointer active:scale-95"
+              aria-label="Account Settings"
             >
-              <span className="max-w-[80px] truncate">{user?.name?.split(' ')[0] || 'Shop'}</span>
+              <span className="hidden sm:inline max-w-[80px] truncate">{user?.name?.split(' ')[0] || 'Shop'}</span>
               <div className="w-5 h-5 rounded-full bg-gradient-to-br from-gold-400 to-gold-600 text-forest-950 text-[10px] font-black flex items-center justify-center font-serif">
                 {user?.name?.charAt(0).toUpperCase() || 'S'}
               </div>
@@ -236,11 +251,15 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
       {/* Non-intrusive PWA Install Banner */}
       <InstallAppBanner />
 
-      {/* Global Quick Transaction Modal */}
-      <QuickTransactionModal
-        isOpen={quickTxnOpen}
-        onClose={() => setQuickTxnOpen(false)}
-      />
+      {/* Global Quick Transaction Modal (lazy & mounted only when opened) */}
+      {quickTxnOpen && (
+        <Suspense fallback={null}>
+          <QuickTransactionModal
+            isOpen={quickTxnOpen}
+            onClose={() => setQuickTxnOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

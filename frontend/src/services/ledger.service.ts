@@ -1,5 +1,5 @@
 import api from './api';
-import type { Transaction, DashboardData, CreateTransactionData } from '../types';
+import type { Transaction, DashboardData, CreateTransactionData, PaginatedResponse } from '../types';
 
 export const ledgerService = {
   async getTransactions(customerId: string): Promise<Transaction[]> {
@@ -54,6 +54,17 @@ export const ledgerService = {
       params: limitNum ? { limit: limitNum } : undefined,
     });
     if (res.data.results) return res.data.results;
+    return res.data;
+  },
+
+  async getAllTransactionsPage(params?: {
+    page?: number;
+    page_size?: number;
+  }): Promise<PaginatedResponse<Transaction>> {
+    const res = await api.get('/transactions/', { params });
+    if (Array.isArray(res.data)) {
+      return { count: res.data.length, next: null, previous: null, results: res.data };
+    }
     return res.data;
   },
 };

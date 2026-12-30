@@ -1,4 +1,4 @@
-"""Pure Python RFC 6238 TOTP and recovery code generator/validator."""
+"""Pure Python RFC 6238 TOTP and recovery code generator/validator with at-rest encryption."""
 import base64
 import hashlib
 import hmac
@@ -7,6 +7,50 @@ import secrets
 import struct
 import time
 
+from cryptography.fernet import Fernet, InvalidToken
+from django.conf import settings
+
+ENCRYPTED_SECRET_PREFIX = "enc:v1:"
+
+
+def _get_totp_fernet() -> Fernet:
+    """Return a Fernet cipher using TOTP_ENCRYPTION_KEY or a SECRET_KEY-derived key."""
+    configured_key = getattr(settings, "TOTP_ENCRYPTION_KEY", "") or ""
+    if configured_key:
+        return Fernet(configured_key.encode("utf-8"))
+    derived = hashlib.sha256(
+        f"hisabpoint:totp-secret:v1:{settings.SECRET_KEY}".encode("utf-8")
+    ).digest()
+    return Fernet(base64.urlsafe_b64encode(derived))
+
+
+def is_totp_secret_encrypted(stored_secret: str) -> bool:
+    """Check whether a stored TOTP secret uses the encrypted format."""
+    return bool(stored_secret) and stored_secret.startswith(ENCRYPTED_SECRET_PREFIX)
+
+
+def encrypt_totp_secret(plain_secret: str) -> str:
+    """Encrypt a plaintext Base32 TOTP secret for database storage."""
+    if not plain_secret:
+        return ""
+    if is_totp_secret_encrypted(plain_secret):
+        return plain_secret
+    token = _get_totp_fernet().encrypt(plain_secret.encode("utf-8")).decode("ascii")
+    return f"{ENCRYPTED_SECRET_PREFIX}{token}"
+
+
+def decrypt_totp_secret(stored_secret: str) -> str:
+    """Decrypt a stored TOTP secret, supporting legacy plaintext values during migration."""
+    if not stored_secret:
+        return ""
+    if not is_totp_secret_encrypted(stored_secret):
+        return stored_secret
+    ciphertext = stored_secret[len(ENCRYPTED_SECRET_PREFIX):].encode("ascii")
+    try:
+        return _get_totp_fernet().decrypt(ciphertext).decode("utf-8")
+    except (InvalidToken, ValueError):
+        return ""
+
 
 def generate_totp_secret() -> str:
     """Generate a random 20-byte base32 TOTP secret."""
@@ -14,7 +58,7 @@ def generate_totp_secret() -> str:
     return base64.b32encode(raw_bytes).decode("ascii").replace("=", "")
 
 
-def get_totp_token(secret: str, time_step: int = 30, for_time: float = None) -> str:
+def get_totp_token(secret: str, time_step: int = 30, for_time: float | None = None) -> str:
     """Calculate the 6-digit TOTP code for a given base32 secret and timestamp."""
     if for_time is None:
         for_time = time.time()
@@ -50,11 +94,12 @@ def verify_totp_token(secret: str, token: str, window: int = 1) -> bool:
         return False
 
     now = time.time()
+    matched = False
     for i in range(-window, window + 1):
         test_time = now + (i * 30)
-        if get_totp_token(secret, for_time=test_time) == token:
-            return True
-    return False
+        if hmac.compare_digest(get_totp_token(secret, for_time=test_time), token):
+            matched = True
+    return matched
 
 
 def generate_recovery_codes(count: int = 8) -> list[str]:

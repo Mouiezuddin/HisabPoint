@@ -11,6 +11,7 @@ import { EditProfileModal } from '../components/settings/EditProfileModal';
 import { SecurityModal } from '../components/settings/SecurityModal';
 import { HelpSupportModal } from '../components/settings/HelpSupportModal';
 import { PrivacyDataModal } from '../components/settings/PrivacyDataModal';
+import { NotificationsModal } from '../components/settings/NotificationsModal';
 
 export function SettingsPage() {
   const { user, logout } = useAuth();
@@ -26,6 +27,7 @@ export function SettingsPage() {
   const [showSecurityModal, setShowSecurityModal] = useState(false);
   const [showHelpModal, setShowHelpModal] = useState(false);
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
+  const [showNotificationsModal, setShowNotificationsModal] = useState(false);
 
   async function handleLogout() {
     setLoggingOut(true);
@@ -144,19 +146,8 @@ export function SettingsPage() {
         <SettingsRow
           icon="🔔"
           title="App Notifications"
-          subtitle="Daily summary and due payment alerts"
-          onClick={async () => {
-            if ('Notification' in window) {
-              const permission = await Notification.requestPermission();
-              if (permission === 'granted') {
-                showToast('Push notifications enabled for payment reminders.', 'success');
-              } else {
-                showToast('Notification permission not granted.', 'info');
-              }
-            } else {
-              showToast('Notifications are enabled on your account.', 'info');
-            }
-          }}
+          subtitle="Phone pop-ups, daily summary, and due payment alerts"
+          onClick={() => setShowNotificationsModal(true)}
         />
         <SettingsRow
           icon="🌐"
@@ -208,6 +199,11 @@ export function SettingsPage() {
       <PrivacyDataModal
         isOpen={showPrivacyModal}
         onClose={() => setShowPrivacyModal(false)}
+      />
+
+      <NotificationsModal
+        isOpen={showNotificationsModal}
+        onClose={() => setShowNotificationsModal(false)}
       />
 
       <ConfirmDialog

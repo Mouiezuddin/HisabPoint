@@ -16,7 +16,11 @@ vi.mock('../../../features/auth/AuthContext', () => ({
 }));
 
 vi.mock('@react-oauth/google', () => ({
-  GoogleLogin: () => <div>MockGoogleLogin</div>,
+  GoogleLogin: ({ onSuccess }: { onSuccess?: (res: { credential?: string }) => void }) => (
+    <button type="button" onClick={() => onSuccess?.({ credential: 'mock-google-token' })}>
+      MockGoogleLogin
+    </button>
+  ),
 }));
 
 function renderLoginPage() {
@@ -162,5 +166,21 @@ describe('LoginPage Rate Limiting & Lockout', () => {
     expect(screen.getByRole('button', { name: /Locked/i })).toBeDisabled();
     expect(emailInput).toBeDisabled();
     expect(passwordInput).toBeDisabled();
+  });
+
+  it('transitions to 2FA verification when Google login requires 2FA', async () => {
+    mockLoginWithGoogle.mockResolvedValueOnce({
+      '2fa_required': true,
+      pre_auth_token: 'pre-auth-google-123',
+    });
+
+    renderLoginPage();
+    fireEvent.click(screen.getByRole('button', { name: /MockGoogleLogin/i }));
+
+    await waitFor(() => {
+      expect(mockLoginWithGoogle).toHaveBeenCalledWith('mock-google-token');
+      expect(screen.getByText(/Two-Factor Authentication Required/i)).toBeInTheDocument();
+      expect(screen.getByLabelText(/6-Digit Authenticator or Recovery Code/i)).toBeInTheDocument();
+    });
   });
 });

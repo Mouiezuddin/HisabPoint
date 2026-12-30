@@ -8,6 +8,7 @@ Rules enforced:
 4. Transactions are never deleted — corrections create reversal records.
 5. Balance is calculated from transaction aggregation only.
 """
+import datetime
 from decimal import Decimal
 from django.db import transaction as db_transaction
 from django.db.models import Sum, Q
@@ -70,6 +71,17 @@ def create_transaction(
     if transaction_type not in [TransactionType.CREDIT, TransactionType.PAYMENT]:
         raise ValueError(f"Invalid transaction type: {transaction_type}")
 
+    t_obj = None
+    if transaction_time:
+        if isinstance(transaction_time, str) and transaction_time.strip():
+            try:
+                parts = [int(p) for p in transaction_time.strip().split(":")[:3]]
+                t_obj = datetime.time(*parts)
+            except (ValueError, TypeError):
+                t_obj = None
+        elif isinstance(transaction_time, datetime.time):
+            t_obj = transaction_time
+
     txn = Transaction.objects.create(
         customer=customer,
         type=transaction_type,
@@ -77,52 +89,48 @@ def create_transaction(
         description=description or "",
         quantity=quantity or "",
         transaction_date=transaction_date,
+        transaction_time=t_obj,
         created_by=created_by,
     )
-
-    if transaction_time:
-        import datetime
-        from django.utils import timezone
-        t_obj = None
-        if isinstance(transaction_time, str) and transaction_time.strip():
-            try:
-                parts = [int(p) for p in transaction_time.strip().split(":")[:3]]
-                t_obj = datetime.time(*parts)
-            except Exception:
-                t_obj = None
-        elif isinstance(transaction_time, datetime.time):
-            t_obj = transaction_time
-
-        if t_obj:
-            dt = datetime.datetime.combine(transaction_date, t_obj)
-            if timezone.is_naive(dt):
-                dt = timezone.make_aware(dt)
-            Transaction.objects.filter(id=txn.id).update(created_at=dt)
-            txn.refresh_from_db()
 
     return txn
 
 
 @db_transaction.atomic
-def reverse_transaction(original_transaction, created_by):
+def reverse_transaction(original_transaction, created_by, sync_invoice=True):
     """
     Create an audit-safe reversal record for a transaction.
     The original transaction is preserved in history.
     Returns the new reversal Transaction.
     """
-    if original_transaction.type == TransactionType.REVERSAL:
+    # Acquire a row-level lock to prevent concurrent double-reversals
+    locked = (
+        Transaction.objects
+        .select_for_update()
+        .select_related("customer")
+        .get(pk=original_transaction.pk)
+    )
+
+    if locked.type == TransactionType.REVERSAL:
         raise ValueError("Cannot reverse a reversal transaction.")
 
-    if original_transaction.reversals.exists():
+    if locked.reversals.exists():
         raise ValueError("This transaction has already been reversed.")
 
     reversal = Transaction.objects.create(
-        customer=original_transaction.customer,
+        customer=locked.customer,
         type=TransactionType.REVERSAL,
-        amount=original_transaction.amount,
-        description=f"Reversal of: {original_transaction.description or original_transaction.type}",
-        transaction_date=original_transaction.transaction_date,
+        amount=locked.amount,
+        description=f"Reversal of: {locked.description or locked.type}",
+        transaction_date=locked.transaction_date,
         created_by=created_by,
-        reversal_of=original_transaction,
+        reversal_of=locked,
     )
+
+    if sync_invoice:
+        from billing.models import Invoice, InvoiceStatus
+        Invoice.objects.filter(ledger_transaction=locked).exclude(
+            payment_status=InvoiceStatus.CANCELLED
+        ).update(payment_status=InvoiceStatus.CANCELLED)
+
     return reversal

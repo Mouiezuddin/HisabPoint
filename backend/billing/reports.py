@@ -1,8 +1,10 @@
+# pyrefly: ignore-errors[untyped-import, bad-argument-type]
 """
 Server-side vector PDF generation for invoices using ReportLab.
 Produces clean, printable, selectable-text A4 documents with zero browser UI.
 """
 import io
+from typing import Any
 from decimal import Decimal
 from reportlab.lib.pagesizes import A4
 from reportlab.lib import colors
@@ -171,7 +173,7 @@ def generate_invoice_pdf(invoice, business_profile=None) -> bytes:
         alignment=TA_CENTER,
     )
 
-    story = []
+    story: list[Any] = []
 
     # 1. Shop details & Business Info
     shop_name = "HisabPoint Merchant"

@@ -1,23 +1,54 @@
-import React, { useState, useCallback } from 'react';
+import React, { Suspense, lazy, useState, useCallback, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { customerService } from '../../services/customer.service';
+import { ledgerService } from '../../services/ledger.service';
 import { EmptyState, LoadingState, ErrorState } from '../../components/ui/LedgerComponents';
-import { formatCurrency } from '../../utils/format';
-import { useDebounce } from '../../hooks';
-import { QuickTransactionModal } from '../../components/ui/QuickTransactionModal';
+import { useDebounce, useIsDesktop } from '../../hooks';
 
 import type { CustomerListItem } from '../../types';
-import { saveCustomersLocal, getCustomersLocal } from '../../features/offline/indexedDb';
+import { saveCustomersLocal, getCustomersLocal, saveTransactionsLocal } from '../../features/offline/indexedDb';
+
+const QuickTransactionModal = lazy(() =>
+  import('../../components/ui/QuickTransactionModal').then((m) => ({ default: m.QuickTransactionModal }))
+);
 
 type FilterType = 'all' | 'due' | 'paid';
 
 export function CustomerListPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const isDesktop = useIsDesktop();
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [filter, setFilter] = useState<FilterType>('all');
   const [quickTxnModal, setQuickTxnModal] = useState<{ open: boolean; customerId?: string; type?: 'credit' | 'payment' }>({ open: false });
+
+  // Warm the CustomerDetailPage chunk during idle time so opening a ledger feels instant on Android
+  useEffect(() => {
+    const preload = () => {
+      void import('./CustomerDetailPage');
+    };
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      const id = window.requestIdleCallback(preload);
+      return () => window.cancelIdleCallback(id);
+    }
+    const timer = setTimeout(preload, 300);
+    return () => clearTimeout(timer);
+  }, []);
+
+  const handlePrefetchCustomer = useCallback((customerId: string) => {
+    void import('./CustomerDetailPage');
+    void queryClient.prefetchQuery({
+      queryKey: ['transactions', customerId],
+      queryFn: async () => {
+        const res = await ledgerService.getTransactions(customerId);
+        void saveTransactionsLocal(res);
+        return res;
+      },
+      staleTime: 1000 * 30,
+    });
+  }, [queryClient]);
 
   const debounce = useDebounce((val: string) => setDebouncedSearch(val), 300);
 
@@ -63,10 +94,9 @@ export function CustomerListPage() {
       }
       return undefined;
     },
-    initialDataUpdatedAt: 0, // Immediately treat local cache as stale so queryFn runs on mount
+    initialDataUpdatedAt: 0, // Allow first background sync from localStorage bootstrap
     placeholderData: (previousData) => previousData,
-    staleTime: 0, // Always fetch fresh balances from the server
-    refetchOnMount: 'always',
+    staleTime: 1000 * 30, // Mutations invalidate ['customers']; avoid refetching on every back-navigation
   });
 
   const filteredCustomers = data?.filter((c) => {
@@ -179,18 +209,21 @@ export function CustomerListPage() {
           />
         ) : (
           <div className="bg-parchment-50 rounded-2xl border-2 border-parchment-300 shadow-md overflow-hidden bg-paper-lines">
-            {/* Mobile Card View (< md) */}
-            <div className="block md:hidden divide-y divide-parchment-200">
+            {/* Mobile Card View (< md) — mount only on mobile to halve Android DOM nodes */}
+            {!isDesktop && (
+            <div className="divide-y divide-parchment-200">
               {filteredCustomers.map((c) => {
                 const isDue = c.balance_status === 'due';
                 return (
                   <div
                     key={c.id}
-                    className="p-4 hover:bg-parchment-100 transition-colors space-y-3"
+                    className="cv-row p-4 hover:bg-parchment-100 transition-colors space-y-3"
                   >
                     {/* Top Row: Avatar, Name, Phone & Balance */}
                     <div
                       className="flex items-start justify-between gap-3 cursor-pointer"
+                      onPointerDown={() => handlePrefetchCustomer(c.id)}
+                      onTouchStart={() => handlePrefetchCustomer(c.id)}
                       onClick={() => navigate(`/customers/${c.id}`)}
                     >
                       <div className="flex items-center gap-3 min-w-0">
@@ -239,6 +272,8 @@ export function CustomerListPage() {
                         <span>Payment</span>
                       </button>
                       <button
+                        onPointerDown={() => handlePrefetchCustomer(c.id)}
+                        onTouchStart={() => handlePrefetchCustomer(c.id)}
                         onClick={() => navigate(`/customers/${c.id}`)}
                         className="px-3 py-2 bg-parchment-200 hover:bg-parchment-300 text-stone-800 rounded-xl text-xs font-bold border border-parchment-300 flex items-center justify-center"
                         title="View Ledger"
@@ -250,9 +285,11 @@ export function CustomerListPage() {
                 );
               })}
             </div>
+            )}
 
-            {/* Desktop Table View (>= md) */}
-            <div className="hidden md:block overflow-x-auto">
+            {/* Desktop Table View (>= md) — mount only on desktop */}
+            {isDesktop && (
+            <div className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">
                 <thead>
                   <tr className="border-b-2 border-parchment-300 text-stone-600 font-bold font-serif uppercase tracking-wider">
@@ -268,7 +305,11 @@ export function CustomerListPage() {
                     const isDue = c.balance_status === 'due';
                     return (
                       <tr key={c.id} className="hover:bg-parchment-100 transition-colors">
-                        <td className="py-3.5 px-4 cursor-pointer" onClick={() => navigate(`/customers/${c.id}`)}>
+                        <td
+                          className="py-3.5 px-4 cursor-pointer"
+                          onMouseEnter={() => handlePrefetchCustomer(c.id)}
+                          onClick={() => navigate(`/customers/${c.id}`)}
+                        >
                           <div className="flex items-center gap-3">
                             <div className="w-8 h-8 rounded-full bg-forest-900 text-gold-300 font-serif font-black text-xs flex items-center justify-center border border-gold-500/40">
                               {c.name.charAt(0).toUpperCase()}
@@ -330,6 +371,7 @@ export function CustomerListPage() {
                 </tbody>
               </table>
             </div>
+            )}
 
             {/* Pagination Footer */}
             <div className="p-3 bg-parchment-100 border-t border-parchment-300 flex items-center justify-between text-xs text-stone-600 font-medium">
@@ -345,14 +387,18 @@ export function CustomerListPage() {
         )
       )}
 
-      {/* Quick Transaction Modal */}
-      <QuickTransactionModal
-        key={`${quickTxnModal.customerId || 'none'}-${quickTxnModal.type || 'credit'}-${quickTxnModal.open}`}
-        isOpen={quickTxnModal.open}
-        onClose={() => setQuickTxnModal({ open: false })}
-        defaultCustomerId={quickTxnModal.customerId}
-        defaultType={quickTxnModal.type}
-      />
+      {/* Quick Transaction Modal (lazy & mounted only when opened) */}
+      {quickTxnModal.open && (
+        <Suspense fallback={null}>
+          <QuickTransactionModal
+            key={`${quickTxnModal.customerId || 'none'}-${quickTxnModal.type || 'credit'}-${quickTxnModal.open}`}
+            isOpen={quickTxnModal.open}
+            onClose={() => setQuickTxnModal({ open: false })}
+            defaultCustomerId={quickTxnModal.customerId}
+            defaultType={quickTxnModal.type}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

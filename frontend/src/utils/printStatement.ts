@@ -663,14 +663,16 @@ export function generateKhataStatementHtml(
           <span class="words-text">${escapeHtml(amountWords)}</span>
         </div>
 
+        ${business?.upi_id?.trim() ? `
         <div class="upi-box">
           <div class="upi-box-header">
             <span>Settle via UPI</span>
             <span class="upi-badge">Instant Settlement</span>
           </div>
-          <p>UPI ID: <strong class="font-mono">${escapeHtml(business?.phone ? `${business.phone}@upi` : `${shopName.replace(/\\s+/g, '').toLowerCase()}@upi`)}</strong></p>
+          <p>UPI ID: <strong class="font-mono">${escapeHtml(business.upi_id.trim())}</strong></p>
           <p style="font-size: 8px; color: #64748b; margin-top: 1px;">Google Pay • PhonePe • Paytm • BHIM UPI</p>
         </div>
+        ` : ''}
       </div>
 
       <div class="summary-right">

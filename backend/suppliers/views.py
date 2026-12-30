@@ -94,10 +94,20 @@ class SupplierDetailView(generics.RetrieveUpdateDestroyAPIView):
         supplier = self.get_object()
         name = supplier.company_name or supplier.name
         with db_transaction.atomic():
-            SupplierTransaction.objects.filter(supplier=supplier).delete()
-            supplier.delete()
+            locked = Supplier.objects.select_for_update().get(pk=supplier.pk)
+            if locked.transactions.exists():
+                return Response(
+                    {
+                        "message": (
+                            f"Cannot delete '{name}' because it has existing supplier transactions. "
+                            "Archive this supplier instead to preserve audit history."
+                        )
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            locked.delete()
         return Response(
-            {"message": f"Supplier '{name}' and associated records deleted successfully."},
+            {"message": f"Supplier '{name}' deleted successfully."},
             status=status.HTTP_200_OK,
         )
 
@@ -197,7 +207,7 @@ class SupplierTransactionListCreateView(generics.ListCreateAPIView):
         return (
             SupplierTransaction.objects
             .filter(supplier=supplier)
-            .select_related("reversal_of")
+            .select_related("supplier", "reversal_of")
             .prefetch_related("reversals")
             .order_by("-transaction_date", "-created_at")
         )

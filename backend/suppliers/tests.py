@@ -121,3 +121,42 @@ class SupplierLedgerTests(TestCase):
         self.assertEqual(detail_res.status_code, status.HTTP_200_OK)
         self.assertEqual(detail_res.data["balance"], "8500.00")
         self.assertEqual(detail_res.data["balance_status"], "due")
+
+    def test_delete_supplier_with_transactions_returns_409(self):
+        supplier = Supplier.objects.create(user=self.user1, name="Vendor A")
+        create_supplier_transaction(
+            supplier=supplier,
+            transaction_type=SupplierTransactionType.PURCHASE,
+            amount=Decimal("500.00"),
+            transaction_date=datetime.date.today(),
+            created_by=self.user1,
+            transaction_time="14:30",
+        )
+        res = self.client.delete(f"/api/suppliers/{supplier.id}/")
+        self.assertEqual(res.status_code, status.HTTP_409_CONFLICT)
+        self.assertTrue(Supplier.objects.filter(id=supplier.id).exists())
+        txn = supplier.transactions.first()
+        self.assertEqual(txn.transaction_time.hour, 14)
+        self.assertEqual(txn.transaction_time.minute, 30)
+
+    def test_supplier_transactions_list_avoids_n_plus_one_queries(self):
+        from .models import SupplierTransaction
+
+        supplier = Supplier.objects.create(user=self.user1, name="Bulk Vendor")
+        SupplierTransaction.objects.bulk_create([
+            SupplierTransaction(
+                supplier=supplier,
+                created_by=self.user1,
+                type=SupplierTransactionType.PURCHASE,
+                amount=Decimal("25.00"),
+                description=f"Batch {i}",
+                transaction_date=datetime.date.today(),
+            )
+            for i in range(25)
+        ])
+
+        # Constant O(1) queries (supplier lookup, count, txns join supplier, reversals prefetch)
+        with self.assertNumQueries(4):
+            res = self.client.get(f"/api/suppliers/{supplier.id}/transactions/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res.json()["results"]), 25)

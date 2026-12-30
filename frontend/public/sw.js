@@ -8,7 +8,7 @@
  *    bypass this cache completely to preserve data integrity and privacy.
  */
 
-const CACHE_VERSION = 'v1.9.3';
+const CACHE_VERSION = 'v1.9.4';
 const STATIC_CACHE = `hisabpoint-static-${CACHE_VERSION}`;
 const RUNTIME_CACHE = `hisabpoint-runtime-${CACHE_VERSION}`;
 
@@ -57,6 +57,87 @@ self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
   }
+});
+
+// Helper: restrict notification click targets to safe same-origin relative paths
+function sanitizeNotificationUrl(rawUrl) {
+  if (typeof rawUrl === 'string' && rawUrl.startsWith('/') && !rawUrl.startsWith('//')) {
+    return rawUrl;
+  }
+  return '/dashboard';
+}
+
+// Web Push: Display OS / mobile notification (works even when app is closed)
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: 'HisabPoint',
+    body: 'You have a new update in your ledger.',
+    url: '/dashboard',
+    tag: 'hisabpoint-general',
+  };
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === 'object') {
+        payload = {
+          title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title : payload.title,
+          body: typeof parsed.body === 'string' ? parsed.body : payload.body,
+          url: sanitizeNotificationUrl(parsed.url),
+          tag: typeof parsed.tag === 'string' && parsed.tag.trim() ? parsed.tag : payload.tag,
+        };
+      }
+    } catch {
+      try {
+        const text = event.data.text();
+        if (text) payload.body = text;
+      } catch {
+        // Keep default payload
+      }
+    }
+  }
+
+  const options = {
+    body: payload.body,
+    icon: '/icon-192.png',
+    badge: '/icon-maskable.png',
+    tag: payload.tag,
+    renotify: true,
+    data: { url: payload.url },
+  };
+
+  event.waitUntil(self.registration.showNotification(payload.title, options));
+});
+
+// Notification click: focus existing HisabPoint window or open a new one
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const safePath = sanitizeNotificationUrl(event.notification.data && event.notification.data.url);
+  const targetUrl = new URL(safePath, self.location.origin).href;
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+      for (const client of windowClients) {
+        try {
+          const clientUrl = new URL(client.url);
+          if (clientUrl.origin === self.location.origin && 'focus' in client) {
+            if (client.url !== targetUrl && 'navigate' in client) {
+              return client.navigate(targetUrl).then((navigated) => {
+                return navigated && 'focus' in navigated ? navigated.focus() : client.focus();
+              });
+            }
+            return client.focus();
+          }
+        } catch {
+          // Ignore malformed client URLs
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+      return undefined;
+    })
+  );
 });
 
 // Fetch Interceptor

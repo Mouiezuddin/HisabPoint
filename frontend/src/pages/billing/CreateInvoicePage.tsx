@@ -1,41 +1,23 @@
-import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { invoiceService } from '../../services/invoice.service';
 import { customerService } from '../../services/customer.service';
 import { ledgerService } from '../../services/ledger.service';
 import { authService } from '../../services/auth.service';
-import { todayAsInputDate, toInputDate, formatCurrency, formatDate, formatDateFull, getErrorMessage } from '../../utils/format';
+import { todayAsInputDate, formatCurrency, formatDate, formatDateFull, getErrorMessage } from '../../utils/format';
 import { showToast } from '../../components/ui/Toast';
 import { trackInvoiceCreated } from '../../utils/analytics';
 import { ResponsiveModal } from '../../components/ui/ResponsiveModal';
 import { PrintInvoiceView } from '../../components/billing/PrintInvoiceView';
-import { CustomCalendarPicker } from '../../components/ui/CustomCalendarPicker';
-import type { InvoiceItemInput, PaymentMode, DiscountType, Invoice } from '../../types/invoice';
+import {
+  BillingItemsTable,
+  createEmptyBillingRow,
+  roundCurrency,
+  type BillingItemRow,
+} from '../../components/billing/BillingItemsTable';
+import type { PaymentMode, DiscountType, Invoice } from '../../types/invoice';
 import type { CustomerListItem, Transaction } from '../../types';
-
-interface ItemRow extends InvoiceItemInput {
-  _key: string; // local key for React rendering
-}
-
-const UNITS = ['pcs', 'kg', 'g', 'ltr', 'ml', 'packet', 'box', 'meter', 'dozen', 'pair'];
-
-function newItemRow(): ItemRow {
-  return { _key: crypto.randomUUID(), name: '', quantity: 1, unit: 'pcs', unit_price: 0 };
-}
-
-function getNDaysAgoDate(days: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() - (days - 1));
-  return toInputDate(d);
-}
-
-function getStartOfMonthDate(): string {
-  const d = new Date();
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  return `${year}-${month}-01`;
-}
 
 export function CreateInvoicePage() {
   const navigate = useNavigate();
@@ -57,7 +39,7 @@ export function CreateInvoicePage() {
   const [walkinName, setWalkinName] = useState('');
   const [walkinPhone, setWalkinPhone] = useState('');
 
-  // Bill Date & Period state (Always powered by CustomCalendarPicker)
+  // Bill Date & Period state (populated from URL params or defaults to today)
   const [billDateMode, setBillDateMode] = useState<'single' | 'range'>(
     urlFromDate && urlToDate ? 'range' : 'single'
   );
@@ -74,7 +56,7 @@ export function CreateInvoicePage() {
   const [paidAmount, setPaidAmount] = useState('');
 
   // Items
-  const [items, setItems] = useState<ItemRow[]>([newItemRow()]);
+  const [items, setItems] = useState<BillingItemRow[]>([createEmptyBillingRow()]);
 
   // Discount & Tax
   const [discountType, setDiscountType] = useState<DiscountType>('flat');
@@ -88,7 +70,6 @@ export function CreateInvoicePage() {
   // Preview modal state
   const [showPreviewModal, setShowPreviewModal] = useState(false);
 
-  const [selectedPeriodTxnIds, setSelectedPeriodTxnIds] = useState<Record<string, boolean>>({});
   const [hasAutoLoadedPeriod, setHasAutoLoadedPeriod] = useState(false);
 
   const periodDaysCount = useMemo(() => {
@@ -190,74 +171,17 @@ export function CreateInvoicePage() {
     );
   }, [customerTxns, selectedCustomerId, billingPeriodStart, billingPeriodEnd]);
 
-  const matchingPayments = useMemo(() => {
-    if (!customerTxns || !selectedCustomerId || !billingPeriodStart || !billingPeriodEnd) return [];
-    return customerTxns.filter(
-      (t: Transaction) =>
-        !t.is_reversed &&
-        t.type === 'payment' &&
-        t.transaction_date >= billingPeriodStart &&
-        t.transaction_date <= billingPeriodEnd
-    );
-  }, [customerTxns, selectedCustomerId, billingPeriodStart, billingPeriodEnd]);
-
-  const totalPaymentsInPeriod = useMemo(() => {
-    return matchingPayments.reduce((acc, t) => acc + (parseFloat(t.amount) || 0), 0);
-  }, [matchingPayments]);
-
-  const totalPeriodCredit = useMemo(() => {
-    return matchingCredits.reduce((acc, t) => acc + (parseFloat(t.amount) || 0), 0);
-  }, [matchingCredits]);
-
-  // Keep selectedPeriodTxnIds populated with all matching entries by default
-  useEffect(() => {
-    if (matchingCredits.length > 0) {
-      setSelectedPeriodTxnIds((prev) => {
-        const next = { ...prev };
-        matchingCredits.forEach((t) => {
-          if (next[t.id] === undefined) {
-            next[t.id] = true;
-          }
-        });
-        return next;
-      });
-    }
-  }, [matchingCredits]);
-
-  const [autoSyncPeriodItems, setAutoSyncPeriodItems] = useState(true);
-
-  // Auto-sync items whenever period changes if autoSync is enabled
-  useEffect(() => {
-    if (billDateMode === 'range' && autoSyncPeriodItems && customerMode === 'existing' && selectedCustomerId) {
-      if (matchingCredits.length > 0) {
-        const chosen = matchingCredits.filter((t) => selectedPeriodTxnIds[t.id] !== false);
-        if (chosen.length > 0) {
-          const newItems: ItemRow[] = chosen.map((txn) => ({
-            _key: crypto.randomUUID(),
-            name: txn.description || 'Credit Entry',
-            quantity: null,
-            unit: '',
-            unit_price: null,
-            amount: parseFloat(txn.amount) || 0,
-          }));
-          setItems(newItems);
-          setPaymentMode('credit');
-          setNotes((prev) => prev || `Bill for ${periodDaysCount} days (${formatDate(billingPeriodStart)} to ${formatDate(billingPeriodEnd)})`);
-        }
-      }
-    }
-  }, [billDateMode, autoSyncPeriodItems, customerMode, selectedCustomerId, matchingCredits, selectedPeriodTxnIds, periodDaysCount, billingPeriodStart, billingPeriodEnd]);
-
   // Auto-load period items if navigated with urlFromDate and urlToDate
   useEffect(() => {
     if (urlFromDate && urlToDate && customerTxns && !hasAutoLoadedPeriod && matchingCredits.length > 0) {
-      const newItems: ItemRow[] = matchingCredits.map((txn) => ({
+      const newItems: BillingItemRow[] = matchingCredits.map((txn) => ({
         _key: crypto.randomUUID(),
         name: txn.description || 'Credit Entry',
         quantity: null,
         unit: '',
         unit_price: null,
         amount: parseFloat(txn.amount) || 0,
+        _unitRate: null,
       }));
       setItems(newItems);
       setPaymentMode('credit');
@@ -267,88 +191,42 @@ export function CreateInvoicePage() {
     }
   }, [urlFromDate, urlToDate, customerTxns, hasAutoLoadedPeriod, matchingCredits, periodDaysCount]);
 
-  const handleLoadSelectedEntries = () => {
-    const chosen = matchingCredits.filter((t) => selectedPeriodTxnIds[t.id] !== false);
-    if (chosen.length === 0) {
-      showToast('Please select at least one entry to load.', 'error');
-      return;
-    }
-    const newItems: ItemRow[] = chosen.map((txn) => ({
-      _key: crypto.randomUUID(),
-      name: txn.description || 'Credit Entry',
-      quantity: null,
-      unit: '',
-      unit_price: null,
-      amount: parseFloat(txn.amount) || 0,
-    }));
-    setItems(newItems);
-    setPaymentMode('credit');
-    setNotes((prev) => prev || `Bill for ${periodDaysCount} days (${formatDate(billingPeriodStart)} to ${formatDate(billingPeriodEnd)})`);
-    showToast(`Loaded ${chosen.length} Khata entries into bill!`, 'success');
-  };
-
   // Calculations
   const subtotal = useMemo(() => {
-    return items.reduce((sum, item) => {
+    const raw = items.reduce((sum, item) => {
       const q = typeof item.quantity === 'number' ? item.quantity : parseFloat(String(item.quantity || ''));
       const p = typeof item.unit_price === 'number' ? item.unit_price : parseFloat(String(item.unit_price || ''));
       if (!isNaN(q) && !isNaN(p) && q > 0 && p > 0) {
-        return sum + q * p;
+        return sum + roundCurrency(q * p);
       }
       const a = typeof item.amount === 'number' ? item.amount : parseFloat(String(item.amount || ''));
       if (!isNaN(a) && a > 0) {
-        return sum + a;
+        return sum + roundCurrency(a);
       }
       return sum;
     }, 0);
+    return roundCurrency(raw);
   }, [items]);
 
   const discountAmount = useMemo(() => {
     const val = parseFloat(discountValue) || 0;
     if (discountType === 'percentage') {
-      return Math.min(Math.max((subtotal * val) / 100, 0), subtotal);
+      return roundCurrency(Math.min(Math.max((subtotal * val) / 100, 0), subtotal));
     }
-    return Math.min(Math.max(val, 0), subtotal);
+    return roundCurrency(Math.min(Math.max(val, 0), subtotal));
   }, [subtotal, discountType, discountValue]);
 
-  const afterDiscount = subtotal - discountAmount;
+  const afterDiscount = roundCurrency(subtotal - discountAmount);
 
   const taxAmount = useMemo(() => {
     if (!enableTax) return 0;
     const rate = parseFloat(taxRate) || 0;
-    return (afterDiscount * rate) / 100;
+    return roundCurrency((afterDiscount * rate) / 100);
   }, [afterDiscount, enableTax, taxRate]);
 
-  const totalAmount = afterDiscount + taxAmount;
+  const totalAmount = roundCurrency(afterDiscount + taxAmount);
   const paidNum = parseFloat(paidAmount) || 0;
-  const balanceDue = Math.max(totalAmount - paidNum, 0);
-
-  // Item operations
-  const updateItem = useCallback((key: string, field: keyof ItemRow, value: any) => {
-    setItems((prev) =>
-      prev.map((item) => {
-        if (item._key !== key) return item;
-        const updated = { ...item, [field]: value };
-        const q = typeof updated.quantity === 'number' ? updated.quantity : parseFloat(String(updated.quantity || ''));
-        const p = typeof updated.unit_price === 'number' ? updated.unit_price : parseFloat(String(updated.unit_price || ''));
-        if (!isNaN(q) && !isNaN(p) && q > 0 && p > 0) {
-          updated.amount = q * p;
-        }
-        return updated;
-      })
-    );
-  }, []);
-
-  const removeItem = useCallback((key: string) => {
-    setItems((prev) => {
-      if (prev.length <= 1) return prev;
-      return prev.filter((item) => item._key !== key);
-    });
-  }, []);
-
-  const addItem = useCallback(() => {
-    setItems((prev) => [...prev, newItemRow()]);
-  }, []);
+  const balanceDue = roundCurrency(Math.max(totalAmount - paidNum, 0));
 
   // Submit
   const createMutation = useMutation({
@@ -414,13 +292,23 @@ export function CreateInvoicePage() {
       tax_rate: enableTax ? parseFloat(taxRate) || 0 : 0,
       paid_amount: paidNum,
       notes,
-      items: validItems.map((item) => ({
-        name: item.name.trim(),
-        quantity: item.quantity && item.quantity > 0 ? item.quantity : null,
-        unit: item.quantity && item.quantity > 0 ? (item.unit || 'pcs') : '',
-        unit_price: item.unit_price && item.unit_price > 0 ? item.unit_price : null,
-        amount: item.amount || (item.quantity && item.unit_price ? item.quantity * item.unit_price : undefined),
-      })),
+      items: validItems.map((item) => {
+        const hasQty = Boolean(item.quantity && item.quantity > 0);
+        const hasRate = Boolean(item.unit_price && item.unit_price > 0);
+        const computedAmount =
+          hasQty && hasRate
+            ? roundCurrency(item.quantity! * item.unit_price!)
+            : item.amount && item.amount > 0
+            ? roundCurrency(item.amount)
+            : undefined;
+        return {
+          name: item.name.trim(),
+          quantity: hasQty ? roundCurrency(item.quantity!) : null,
+          unit: hasQty ? (item.unit || 'pcs') : '',
+          unit_price: hasQty && hasRate ? roundCurrency(item.unit_price!) : null,
+          amount: computedAmount,
+        };
+      }),
     });
   };
 
@@ -465,15 +353,23 @@ export function CreateInvoicePage() {
       notes,
       terms: 'Goods once sold will not be taken back.',
       ledger_transaction_id: preselectedTxnId || null,
-      items: validItems.map((item, idx) => ({
-        id: item._key,
-        name: item.name || 'Item',
-        quantity: item.quantity ? String(item.quantity) : null,
-        unit: item.quantity ? (item.unit || 'pcs') : '',
-        unit_price: item.unit_price ? String(item.unit_price) : null,
-        amount: String(item.amount || (item.quantity && item.unit_price ? item.quantity * item.unit_price : '0')),
-        order: idx,
-      })),
+      items: validItems.map((item, idx) => {
+        const hasQty = Boolean(item.quantity && item.quantity > 0);
+        const hasRate = Boolean(item.unit_price && item.unit_price > 0);
+        const computedAmount =
+          hasQty && hasRate
+            ? roundCurrency(item.quantity! * item.unit_price!)
+            : roundCurrency(item.amount || 0);
+        return {
+          id: item._key,
+          name: item.name || 'Item',
+          quantity: hasQty ? String(roundCurrency(item.quantity!)) : null,
+          unit: hasQty ? (item.unit || 'pcs') : '',
+          unit_price: hasQty && hasRate ? String(roundCurrency(item.unit_price!)) : null,
+          amount: computedAmount.toFixed(2),
+          order: idx,
+        };
+      }),
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
@@ -640,134 +536,6 @@ export function CreateInvoicePage() {
           )}
         </div>
 
-        {/* Bill Date & Period (Interactive Custom Calendar) */}
-        <div className="bg-parchment-50 rounded-2xl p-5 border-2 border-parchment-300 shadow-md space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-bold text-stone-700 uppercase tracking-wider font-serif flex items-center gap-2">
-                <span>📅</span>
-                <span>Bill Date & Period</span>
-              </h2>
-              <p className="text-xs text-stone-500 mt-0.5">
-                Choose a single bill date or a multi-day Khata period using the interactive calendar.
-              </p>
-            </div>
-          </div>
-
-          {/* Custom Interactive Calendar Picker (Always Visible with Mode Toggle) */}
-          <CustomCalendarPicker
-            startDate={billingPeriodStart}
-            endDate={billingPeriodEnd}
-            mode={billDateMode}
-            showModeToggle={true}
-            title="Bill Date & Period Selection"
-            onModeChange={(m) => {
-              setBillDateMode(m);
-              if (m === 'single') {
-                setInvoiceDate(billingPeriodEnd || todayAsInputDate());
-              } else {
-                setInvoiceDate(billingPeriodEnd || todayAsInputDate());
-              }
-            }}
-            onChange={(start, end) => {
-              setBillingPeriodStart(start);
-              setBillingPeriodEnd(end);
-              setInvoiceDate(end);
-            }}
-          />
-
-          {/* Customer Khata Entries in this Period (Visible if customer selected and in range mode) */}
-          {customerMode === 'existing' && selectedCustomerId && billDateMode === 'range' && (
-            <div className="space-y-2.5 pt-2 border-t border-parchment-200">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                <span className="font-bold text-stone-700">
-                  Khata Entries in these {periodDaysCount} Days:
-                </span>
-                <div className="flex items-center gap-2">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer bg-forest-50 px-2.5 py-1 rounded-lg border border-forest-200 text-[11px] font-bold text-forest-900">
-                    <input
-                      type="checkbox"
-                      checked={autoSyncPeriodItems}
-                      onChange={(e) => setAutoSyncPeriodItems(e.target.checked)}
-                      className="rounded text-forest-800 focus:ring-forest-700"
-                    />
-                    <span>Auto-fill Bill Items</span>
-                  </label>
-                  <span className="font-mono font-black text-rose-800">
-                    {matchingCredits.length} {matchingCredits.length === 1 ? 'Entry' : 'Entries'} • {formatCurrency(totalPeriodCredit)}
-                  </span>
-                </div>
-              </div>
-
-              {matchingCredits.length > 0 ? (
-                <div className="space-y-2">
-                  <div className="max-h-44 overflow-y-auto space-y-1 border border-parchment-300 rounded-xl p-2 bg-white">
-                    {matchingCredits.map((txn) => {
-                      const isChecked = selectedPeriodTxnIds[txn.id] !== false;
-                      return (
-                        <label
-                          key={txn.id}
-                          className="flex items-center justify-between text-xs py-1.5 px-2.5 rounded-lg hover:bg-stone-50 cursor-pointer border border-transparent hover:border-stone-200"
-                        >
-                          <div className="flex items-center gap-2.5">
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              onChange={(e) =>
-                                setSelectedPeriodTxnIds((prev) => ({
-                                  ...prev,
-                                  [txn.id]: e.target.checked,
-                                }))
-                              }
-                              className="rounded text-forest-800 focus:ring-forest-700"
-                            />
-                            <span className="text-[10px] font-mono text-stone-500">
-                              {formatDate(txn.transaction_date)}
-                            </span>
-                            <span className="font-medium text-stone-900">
-                              {txn.description || 'Credit Entry'}
-                            </span>
-                          </div>
-                          <span className="font-mono font-bold text-rose-800">
-                            {formatCurrency(txn.amount)}
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={handleLoadSelectedEntries}
-                      className="bg-forest-800 hover:bg-forest-900 text-white text-xs font-black py-2 px-3.5 rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer transition-transform active:scale-95"
-                    >
-                      <span>📥</span>
-                      <span>Populate Selected Entries into Bill Table</span>
-                    </button>
-                    {totalPaymentsInPeriod > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPaidAmount(String(totalPaymentsInPeriod));
-                          showToast(`Set Paid Amount to ₹${totalPaymentsInPeriod}`, 'info');
-                        }}
-                        className="text-[11px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 px-2.5 py-1.5 rounded-lg cursor-pointer transition-colors"
-                      >
-                        💰 Apply {formatCurrency(totalPaymentsInPeriod)} Paid in Period
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className="p-3 rounded-xl bg-parchment-100/60 border border-parchment-300 text-center text-xs text-stone-500">
-                  No credit transactions in Khata between these dates. You can enter items manually below.
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
         {/* Payment Details & Issue Date Badge */}
         <div className="bg-parchment-50 rounded-2xl p-5 border-2 border-parchment-300 shadow-md">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -803,126 +571,8 @@ export function CreateInvoicePage() {
           </div>
         </div>
 
-        {/* Line Items */}
-        <div className="bg-parchment-50 rounded-2xl p-5 border-2 border-parchment-300 shadow-md space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-stone-600 uppercase tracking-wider font-serif">Items</h2>
-            <span className="text-[11px] text-stone-500">
-              Enter Qty × Rate or directly enter Amount for simple items
-            </span>
-          </div>
-
-          <div className="space-y-3">
-            {items.map((item, idx) => {
-              const hasQtyRate = Boolean(item.quantity && item.unit_price && item.quantity > 0 && item.unit_price > 0);
-              const computedLineTotal = hasQtyRate ? (item.quantity! * item.unit_price!).toFixed(2) : (item.amount || 0).toFixed(2);
-
-              return (
-                <div
-                  key={item._key}
-                  className="bg-white rounded-xl border border-parchment-200 p-3 sm:p-4 space-y-3 shadow-sm"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold text-stone-400 font-mono">#{idx + 1}</span>
-                    {items.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => removeItem(item._key)}
-                        className="text-xs text-rose-500 hover:text-rose-700 font-bold"
-                      >
-                        ✕ Remove
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Item name */}
-                  <input
-                    type="text"
-                    placeholder="Item name / description"
-                    value={item.name}
-                    onChange={(e) => updateItem(item._key, 'name', e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-parchment-200 text-sm font-medium focus:outline-none focus:border-gold-500 focus:ring-1 focus:ring-gold-200"
-                    required
-                  />
-
-                  {/* Qty, Unit, Price, Total */}
-                  <div className="grid grid-cols-4 gap-2">
-                    <div>
-                      <label className="block text-[10px] font-bold text-stone-500 mb-0.5">Qty (opt)</label>
-                      <input
-                        type="number"
-                        min="0.01"
-                        step="0.01"
-                        placeholder="-"
-                        value={item.quantity !== null && item.quantity !== undefined ? item.quantity : ''}
-                        onChange={(e) => {
-                          const val = e.target.value === '' ? null : parseFloat(e.target.value);
-                          updateItem(item._key, 'quantity', val);
-                        }}
-                        className="w-full px-2 py-2 rounded-lg border border-parchment-200 text-sm font-bold text-center focus:outline-none focus:border-gold-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-stone-500 mb-0.5">Unit</label>
-                      <select
-                        value={item.unit || ''}
-                        onChange={(e) => updateItem(item._key, 'unit', e.target.value)}
-                        className="w-full px-1 py-2 rounded-lg border border-parchment-200 text-sm font-medium focus:outline-none focus:border-gold-500"
-                      >
-                        <option value="">-</option>
-                        {UNITS.map((u) => (
-                          <option key={u} value={u}>{u}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-stone-500 mb-0.5">Rate (₹)</label>
-                      <input
-                        type="number"
-                        min="0.01"
-                        step="0.01"
-                        placeholder="-"
-                        value={item.unit_price !== null && item.unit_price !== undefined ? item.unit_price : ''}
-                        onChange={(e) => {
-                          const val = e.target.value === '' ? null : parseFloat(e.target.value);
-                          updateItem(item._key, 'unit_price', val);
-                        }}
-                        className="w-full px-2 py-2 rounded-lg border border-parchment-200 text-sm font-bold text-right focus:outline-none focus:border-gold-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-stone-500 mb-0.5">Amount (₹)</label>
-                      {hasQtyRate ? (
-                        <div className="w-full px-2 py-2 rounded-lg bg-parchment-100 border border-parchment-200 text-sm font-black text-right text-stone-900 font-tabular">
-                          ₹{computedLineTotal}
-                        </div>
-                      ) : (
-                        <input
-                          type="number"
-                          min="0.01"
-                          step="0.01"
-                          placeholder="0.00"
-                          value={item.amount !== null && item.amount !== undefined ? item.amount : ''}
-                          onChange={(e) => updateItem(item._key, 'amount', parseFloat(e.target.value) || 0)}
-                          className="w-full px-2 py-2 rounded-lg border border-parchment-200 text-sm font-black text-right focus:outline-none focus:border-gold-500 font-tabular text-stone-900"
-                        />
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            onClick={addItem}
-            className="w-full py-2.5 rounded-xl border-2 border-dashed border-parchment-400 text-sm font-bold text-stone-600 hover:bg-parchment-100 hover:border-gold-400 transition-all cursor-pointer"
-            id="btn-add-item"
-          >
-            + Add Item
-          </button>
-        </div>
+        {/* Billing Products (Product | Quantity | Amount) */}
+        <BillingItemsTable items={items} onChangeItems={setItems} />
 
         {/* Calculations Card */}
         <div className="bg-parchment-50 rounded-2xl p-5 border-2 border-parchment-300 shadow-md space-y-4">

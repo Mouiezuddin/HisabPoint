@@ -33,30 +33,28 @@ export function InvoiceListPage() {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('all');
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
 
   const {
-    data: invoices,
+    data: invoicePage,
     isLoading,
     isError,
     refetch,
   } = useQuery({
-    queryKey: ['invoices', activeTab],
+    queryKey: ['invoices', activeTab, search.trim(), page],
     queryFn: () =>
-      invoiceService.getInvoices(
-        activeTab !== 'all' ? { status: activeTab } : undefined
-      ),
+      invoiceService.getInvoicesPage({
+        ...(activeTab !== 'all' ? { status: activeTab } : {}),
+        ...(search.trim() ? { search: search.trim() } : {}),
+        page,
+      }),
   });
 
-  const filtered = useMemo(() => {
-    if (!invoices) return [];
-    if (!search.trim()) return invoices;
-    const q = search.toLowerCase();
-    return invoices.filter(
-      (inv) =>
-        inv.customer_name.toLowerCase().includes(q) ||
-        inv.invoice_number.toLowerCase().includes(q)
-    );
-  }, [invoices, search]);
+  const invoices = invoicePage?.results;
+  const filtered = invoices ?? [];
+  const totalCount = invoicePage?.count ?? filtered.length;
+  const hasPrev = Boolean(invoicePage?.previous);
+  const hasNext = Boolean(invoicePage?.next);
 
   // Summary stats
   const stats = useMemo(() => {
@@ -126,7 +124,10 @@ export function InvoiceListPage() {
             type="text"
             placeholder="Search bills by number or customer…"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
             className="w-full pl-10 pr-4 py-2.5 rounded-xl border-2 border-parchment-300 bg-parchment-50 text-sm font-medium text-stone-900 placeholder-stone-400 focus:outline-none focus:border-gold-500 focus:ring-2 focus:ring-gold-200 transition-all"
             id="input-invoice-search"
           />
@@ -137,7 +138,10 @@ export function InvoiceListPage() {
           {STATUS_TABS.map((tab) => (
             <button
               key={tab.key}
-              onClick={() => setActiveTab(tab.key)}
+              onClick={() => {
+                setActiveTab(tab.key);
+                setPage(1);
+              }}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
                 activeTab === tab.key
                   ? 'bg-forest-900 text-gold-300 shadow-sm'
@@ -213,6 +217,30 @@ export function InvoiceListPage() {
               )}
             </div>
           ))}
+        </div>
+      )}
+
+      {(hasPrev || hasNext) && (
+        <div className="flex items-center justify-between gap-3 pt-2 text-xs font-bold text-stone-700">
+          <button
+            type="button"
+            disabled={!hasPrev}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            className="btn-parchment-bevel px-4 py-2 rounded-xl disabled:opacity-40"
+          >
+            ← Previous
+          </button>
+          <span className="font-mono">
+            Page {page} · {totalCount} total
+          </span>
+          <button
+            type="button"
+            disabled={!hasNext}
+            onClick={() => setPage((p) => p + 1)}
+            className="btn-parchment-bevel px-4 py-2 rounded-xl disabled:opacity-40"
+          >
+            Next →
+          </button>
         </div>
       )}
     </div>

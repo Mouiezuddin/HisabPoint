@@ -42,6 +42,7 @@ export interface SupplierTransaction {
   bill_number: string;
   description: string;
   transaction_date: string;
+  transaction_time?: string | null;
   is_reversed: boolean;
   created_at: string;
   updated_at: string;

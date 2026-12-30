@@ -13,6 +13,13 @@ import { printInvoiceDirect } from '../../utils/printInvoice';
 import type { InvoiceStatus } from '../../types/invoice';
 import { useAuth } from '../../features/auth/AuthContext';
 
+function formatQty(quantity: string | null): string {
+  if (quantity == null) return '-';
+  const num = parseFloat(quantity);
+  if (isNaN(num)) return quantity;
+  return Number.isInteger(num) ? String(num) : num.toString();
+}
+
 function statusBadge(status: InvoiceStatus) {
   const map: Record<InvoiceStatus, { bg: string; text: string; label: string }> = {
     paid: { bg: 'bg-emerald-100 border-emerald-300', text: 'text-emerald-900', label: '✅ PAID' },
@@ -62,6 +69,15 @@ function buildWhatsAppText(
   return msg;
 }
 
+function buildWhatsAppUrl(phoneRaw: string | undefined, text: string): string {
+  const digits = phoneRaw?.replace(/\D/g, '') || '';
+  const normalized =
+    digits.length === 10 ? `91${digits}` : digits;
+  return normalized
+    ? `https://wa.me/${normalized}?text=${encodeURIComponent(text)}`
+    : `https://wa.me/?text=${encodeURIComponent(text)}`;
+}
+
 export function InvoiceDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -103,6 +119,7 @@ export function InvoiceDetailPage() {
   });
 
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [sharingPdfWhatsApp, setSharingPdfWhatsApp] = useState(false);
 
   const handleDownloadPdf = async () => {
     if (!invoice) return;
@@ -127,11 +144,59 @@ export function InvoiceDetailPage() {
     if (!invoice) return;
     const shopName = business?.shop_name || user?.name || 'HisabPoint';
     const text = buildWhatsAppText(invoice, shopName);
-    const phone = invoice.customer_phone?.replace(/\D/g, '') || '';
-    const url = phone
-      ? `https://wa.me/91${phone}?text=${encodeURIComponent(text)}`
-      : `https://wa.me/?text=${encodeURIComponent(text)}`;
-    window.open(url, '_blank');
+    const url = buildWhatsAppUrl(invoice.customer_phone, text);
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
+
+  const handleWhatsAppPdf = async () => {
+    if (!invoice) return;
+    const shopName = business?.shop_name || user?.name || 'HisabPoint';
+    const text = buildWhatsAppText(invoice, shopName);
+    const filename = `Invoice_${invoice.invoice_number || invoice.id}.pdf`;
+
+    try {
+      setSharingPdfWhatsApp(true);
+      showToast('Preparing bill PDF for WhatsApp…', 'info');
+      const blob = await invoiceService.getInvoicePdfBlob(invoice.id);
+      const pdfFile = new File([blob], filename, { type: 'application/pdf' });
+
+      const canShareFiles =
+        typeof navigator !== 'undefined' &&
+        typeof navigator.share === 'function' &&
+        typeof navigator.canShare === 'function' &&
+        navigator.canShare({ files: [pdfFile] });
+
+      if (canShareFiles) {
+        await navigator.share({
+          title: `Bill ${invoice.invoice_number}`,
+          text,
+          files: [pdfFile],
+        });
+        showToast('Bill PDF ready to send on WhatsApp!', 'success');
+        return;
+      }
+
+      // Desktop / browsers without direct file sharing: download PDF + open customer's WhatsApp chat
+      invoiceService.triggerPdfDownload(blob, invoice.invoice_number, invoice.id);
+      const url = buildWhatsAppUrl(invoice.customer_phone, text);
+      const opened = window.open(url, '_blank', 'noopener,noreferrer');
+      showToast(
+        opened
+          ? `PDF downloaded! Attach ${filename} in the opened WhatsApp chat.`
+          : `PDF downloaded (${filename}). Open WhatsApp to attach and send it.`,
+        'success'
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      if (err && typeof err === 'object' && 'name' in err && (err as { name: string }).name === 'AbortError') {
+        return;
+      }
+      showToast(getErrorMessage(err) || 'Failed to prepare PDF for WhatsApp.', 'error');
+    } finally {
+      setSharingPdfWhatsApp(false);
+    }
   };
 
   if (isLoading) return <LoadingState message="Loading computer bill…" />;
@@ -217,12 +282,27 @@ export function InvoiceDetailPage() {
         </button>
 
         <button
+          onClick={handleWhatsAppPdf}
+          disabled={sharingPdfWhatsApp}
+          className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold py-2.5 px-5 rounded-xl shadow-md flex items-center gap-2 text-sm transition-transform active:scale-95 disabled:opacity-60 cursor-pointer"
+          id="btn-whatsapp-pdf-invoice"
+          title="Share the bill PDF directly to WhatsApp (or download PDF and open WhatsApp on desktop)"
+        >
+          <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+            <path d="M12 18v-6M9.5 14.5L12 12l2.5 2.5" />
+          </svg>
+          <span>{sharingPdfWhatsApp ? 'Preparing PDF…' : 'Send PDF on WhatsApp'}</span>
+        </button>
+
+        <button
           onClick={handleWhatsApp}
-          className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold py-2.5 px-5 rounded-xl shadow-md flex items-center gap-2 text-sm transition-transform active:scale-95"
+          className="bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-bold py-2.5 px-4 rounded-xl border border-emerald-300 shadow-xs flex items-center gap-2 text-sm transition-transform active:scale-95 cursor-pointer"
           id="btn-whatsapp-invoice"
         >
           <span>💬</span>
-          <span>Share WhatsApp</span>
+          <span>WhatsApp Text</span>
         </button>
 
         {invoice.customer_id && (
@@ -319,17 +399,15 @@ export function InvoiceDetailPage() {
             </div>
           </div>
 
-          {/* Items */}
+          {/* Items (Product | Quantity | Amount) */}
           <div className="overflow-x-auto">
             <table className="w-full text-xs border-collapse">
               <thead>
                 <tr className="border-b-2 border-parchment-300 text-stone-600 font-bold font-serif uppercase tracking-wider">
-                  <th className="py-2 text-left">#</th>
-                  <th className="py-2 text-left">Item</th>
-                  <th className="py-2 text-center">Qty</th>
-                  <th className="py-2 text-center">Unit</th>
-                  <th className="py-2 text-right">Rate</th>
-                  <th className="py-2 text-right">Amount</th>
+                  <th className="py-2 text-left w-8">#</th>
+                  <th className="py-2 text-left">Product</th>
+                  <th className="py-2 text-center w-24">Quantity</th>
+                  <th className="py-2 text-right w-28">Amount</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-parchment-200">
@@ -337,10 +415,14 @@ export function InvoiceDetailPage() {
                   <tr key={item.id}>
                     <td className="py-2.5 text-stone-400 font-mono">{idx + 1}</td>
                     <td className="py-2.5 font-bold text-stone-900 font-serif">{item.name}</td>
-                    <td className="py-2.5 text-center font-tabular font-mono">{item.quantity != null ? item.quantity : '-'}</td>
-                    <td className="py-2.5 text-center text-stone-500">{item.quantity != null ? (item.unit || 'pcs') : '-'}</td>
-                    <td className="py-2.5 text-right font-tabular font-mono">{item.unit_price != null ? formatCurrency(item.unit_price) : '-'}</td>
-                    <td className="py-2.5 text-right font-black font-tabular font-mono">{formatCurrency(item.amount)}</td>
+                    <td className="py-2.5 text-center font-tabular font-mono text-stone-800 whitespace-nowrap">
+                      {item.quantity != null
+                        ? `${formatQty(item.quantity)}${item.unit ? ` ${item.unit}` : ''}`
+                        : '-'}
+                    </td>
+                    <td className="py-2.5 text-right font-black font-tabular font-mono text-forest-900">
+                      ₹{(parseFloat(item.amount) || 0).toFixed(2)}
+                    </td>
                   </tr>
                 ))}
               </tbody>

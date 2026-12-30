@@ -21,10 +21,22 @@ class InvoiceItemSerializer(serializers.ModelSerializer):
 class InvoiceItemCreateSerializer(serializers.Serializer):
     """Write serializer for creating invoice items (nested in InvoiceCreateSerializer)."""
     name = serializers.CharField(max_length=300)
-    quantity = serializers.DecimalField(max_digits=10, decimal_places=2, required=False, allow_null=True, default=Decimal("1.00"))
+    quantity = serializers.DecimalField(max_digits=10, decimal_places=2, required=False, allow_null=True, default=None)
     unit = serializers.CharField(max_length=20, required=False, allow_blank=True, default="pcs")
     unit_price = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, allow_null=True)
     amount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, allow_null=True)
+
+    def to_internal_value(self, data):
+        attrs = super().to_internal_value(data)
+        # Preserve legacy default quantity=1.00 when only unit_price is passed without quantity
+        if (
+            hasattr(data, "__contains__")
+            and "quantity" not in data
+            and attrs.get("unit_price") is not None
+            and attrs.get("amount") is None
+        ):
+            attrs["quantity"] = Decimal("1.00")
+        return attrs
 
     def validate(self, attrs):
         qty = attrs.get("quantity")

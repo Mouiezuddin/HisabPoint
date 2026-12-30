@@ -1,8 +1,12 @@
 """Authentication views — HttpOnly cookies, 2FA, Email verification, Rate throttling."""
+import hmac
+import ipaddress
+import logging
 from typing import cast, Any
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.contrib.auth.tokens import default_token_generator
+from django.middleware.csrf import get_token
 from django.utils.encoding import force_bytes, force_str
 from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode
 from django.core.mail import send_mail
@@ -13,14 +17,17 @@ from rest_framework.decorators import api_view, permission_classes, throttle_cla
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
-from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
-from rest_framework_simplejwt.tokens import RefreshToken, AccessToken
+from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework_simplejwt.tokens import RefreshToken
 
 from datetime import timedelta
 from django.utils import timezone
 from django.db import transaction
+from django.db.models import Q
 from django.contrib.auth.hashers import make_password, check_password
 
+from .authentication import enforce_csrf
 from .models import User, LoginAttempt
 from .tokens import PreAuthToken
 from customers.models import Customer
@@ -36,22 +43,40 @@ from .serializers import (
 )
 from .totp import (
     generate_totp_secret,
-    get_totp_token,
     verify_totp_token,
     generate_recovery_codes,
+    encrypt_totp_secret,
+    decrypt_totp_secret,
+    is_totp_secret_encrypted,
 )
 from businesses.services import get_or_create_business_profile
+
+logger = logging.getLogger(__name__)
 
 MAX_FAILED_LOGIN_ATTEMPTS = 5
 LOCKOUT_DURATION_SECONDS = 30 * 60  # 30 minutes = 1800 seconds
 
 
+def _parse_valid_ip(raw_ip: str) -> str | None:
+    candidate = raw_ip.strip()
+    if not candidate:
+        return None
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return None
+
+
 def get_client_ip(request) -> str:
-    """Extract client IP address considering proxy headers."""
-    x_forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
-    if x_forwarded_for:
-        return x_forwarded_for.split(",")[0].strip()
-    return request.META.get("REMOTE_ADDR", "") or "unknown"
+    """Extract client IP safely without trusting spoofable X-Forwarded-For entries."""
+    trusted_proxies = max(0, int(getattr(settings, "TRUSTED_PROXY_COUNT", 0) or 0))
+    if trusted_proxies > 0:
+        x_forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR", "")
+        if x_forwarded_for:
+            ips = [ip for part in x_forwarded_for.split(",") if (ip := _parse_valid_ip(part))]
+            if len(ips) >= trusted_proxies:
+                return ips[-trusted_proxies]
+    return _parse_valid_ip(request.META.get("REMOTE_ADDR", "") or "") or "unknown"
 
 
 # ── Rate Throttling Classes ───────────────────────────────────────────────
@@ -63,6 +88,11 @@ class AuthRateThrottle(AnonRateThrottle):
 class LoginRateThrottle(AnonRateThrottle):
     rate = "5/minute"
     scope = "login"
+
+
+class LoginBurstRateThrottle(AnonRateThrottle):
+    rate = "30/minute"
+    scope = "login_burst"
 
 
 class TwoFactorRateThrottle(AnonRateThrottle):
@@ -81,12 +111,20 @@ class EmailVerificationRateThrottle(UserRateThrottle):
 
 
 # ── Cookie Helper Functions ───────────────────────────────────────────────
+def _get_cookie_security_params() -> tuple[bool, str]:
+    secure = not settings.DEBUG
+    configured_samesite = getattr(settings, "AUTH_COOKIE_SAMESITE", "Lax")
+    samesite = configured_samesite if configured_samesite in {"Lax", "Strict", "None"} else "Lax"
+    if samesite == "None" and not secure:
+        samesite = "Lax"
+    return secure, samesite
+
+
 def set_jwt_cookies(response, access_token, refresh_token=None):
     """Attach access and refresh tokens as HttpOnly, Secure, SameSite cookies.
     SameSite=Lax prevents cross-site request forgery (CSRF) from arbitrary origins.
     """
-    secure = not settings.DEBUG
-    samesite = "Lax"
+    secure, samesite = _get_cookie_security_params()
 
     access_lifetime = settings.SIMPLE_JWT.get("ACCESS_TOKEN_LIFETIME")
     max_age_access = int(access_lifetime.total_seconds()) if access_lifetime else 900
@@ -118,8 +156,7 @@ def set_jwt_cookies(response, access_token, refresh_token=None):
 
 def clear_jwt_cookies(response):
     """Remove authentication cookies."""
-    secure = not settings.DEBUG
-    samesite = "Lax"
+    _secure, samesite = _get_cookie_security_params()
     response.delete_cookie("access_token", path="/", samesite=samesite)
     response.delete_cookie("refresh_token", path="/", samesite=samesite)
     return response
@@ -139,6 +176,7 @@ class RegisterView(generics.CreateAPIView):
         user = serializer.save()
 
         get_or_create_business_profile(user)
+        get_token(request)
 
         refresh = cast(RefreshToken, RefreshToken.for_user(user))
         res = Response(
@@ -159,7 +197,7 @@ class CustomTokenObtainPairView(TokenObtainPairView):
     """
 
     serializer_class = CustomTokenObtainPairSerializer
-    throttle_classes: list[Any] = []
+    throttle_classes = [LoginBurstRateThrottle]
 
     def post(self, request, *args, **kwargs):
         raw_email = request.data.get("email", "")
@@ -248,6 +286,7 @@ class CustomTokenObtainPairView(TokenObtainPairView):
 
         refresh = serializer.validated_data.get("refresh")
         access = serializer.validated_data.get("access")
+        get_token(request)
 
         response = Response(
             {
@@ -264,19 +303,38 @@ class CustomTokenObtainPairView(TokenObtainPairView):
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def cookie_refresh_token_view(request):
-    """POST /api/auth/token/refresh/ — refreshes access token using cookie or payload."""
-    refresh_token = request.COOKIES.get("refresh_token") or request.data.get("refresh")
+    """POST /api/auth/token/refresh/ — refreshes and rotates tokens using cookie or payload."""
+    cookie_refresh = request.COOKIES.get("refresh_token")
+    used_cookie = bool(cookie_refresh)
+    refresh_token = cookie_refresh if used_cookie else request.data.get("refresh")
     if not refresh_token:
         return Response(
             {"message": "Your session has expired. Please sign in again."},
             status=status.HTTP_401_UNAUTHORIZED,
         )
 
+    if used_cookie and getattr(settings, "AUTH_COOKIE_ENFORCE_CSRF", True):
+        enforce_csrf(request)
+
     try:
         token = RefreshToken(refresh_token)
-        new_access = str(token.access_token)
-        res = Response({"access": new_access, "refresh": str(refresh_token)})
-        return set_jwt_cookies(res, new_access, refresh_token)
+        user_id = token.get("user_id")
+        user = User.objects.get(pk=user_id)
+        if not user.is_active:
+            raise TokenError("User account is inactive.")
+
+        new_refresh = token
+        if settings.SIMPLE_JWT.get("ROTATE_REFRESH_TOKENS", False):
+            if settings.SIMPLE_JWT.get("BLACKLIST_AFTER_ROTATION", False):
+                try:
+                    token.blacklist()
+                except AttributeError:
+                    pass
+            new_refresh = cast(RefreshToken, RefreshToken.for_user(user))
+
+        new_access = str(new_refresh.access_token)
+        res = Response({"access": new_access, "refresh": str(new_refresh)})
+        return set_jwt_cookies(res, new_access, str(new_refresh))
     except Exception:
         res = Response(
             {"message": "Your session has expired. Please sign in again."},
@@ -406,7 +464,7 @@ def setup_2fa_view(request):
         return Response({"message": "2FA is already enabled."}, status=status.HTTP_400_BAD_REQUEST)
 
     secret = generate_totp_secret()
-    user.totp_secret = secret
+    user.totp_secret = encrypt_totp_secret(secret)
     user.save(update_fields=["totp_secret"])
 
     otpauth_url = f"otpauth://totp/HisabPoint:{user.email}?secret={secret}&issuer=HisabPoint"
@@ -429,14 +487,19 @@ def confirm_2fa_view(request):
     if not user.totp_secret:
         return Response({"message": "Run 2FA setup first."}, status=status.HTTP_400_BAD_REQUEST)
 
-    if not verify_totp_token(user.totp_secret, code):
+    plain_secret = decrypt_totp_secret(user.totp_secret)
+    if not plain_secret or not verify_totp_token(plain_secret, code):
         return Response({"message": "Invalid 2FA code."}, status=status.HTTP_400_BAD_REQUEST)
 
-    # HP-SEC-03: Store recovery codes hashed in the database
+    # HP-SEC-03: Store both TOTP secret (encrypted) and recovery codes (hashed) securely
     plain_recovery_codes = generate_recovery_codes(8)
     user.is_2fa_enabled = True
-    user.recovery_codes = [make_password(code) for code in plain_recovery_codes]
-    user.save(update_fields=["is_2fa_enabled", "recovery_codes"])
+    user.recovery_codes = [make_password(rc) for rc in plain_recovery_codes]
+    update_fields = ["is_2fa_enabled", "recovery_codes"]
+    if not is_totp_secret_encrypted(user.totp_secret):
+        user.totp_secret = encrypt_totp_secret(plain_secret)
+        update_fields.append("totp_secret")
+    user.save(update_fields=update_fields)
 
     return Response({
         "message": "2FA enabled successfully.",
@@ -460,15 +523,25 @@ def verify_2fa_view(request):
         validated_token = PreAuthToken(pre_auth_token)
         user_id = validated_token["user_id"]
         user = User.objects.get(pk=user_id)
+        if not user.is_active:
+            return Response({"message": "Invalid or expired pre-auth token."}, status=status.HTTP_401_UNAUTHORIZED)
     except Exception:
         return Response({"message": "Invalid or expired pre-auth token."}, status=status.HTTP_401_UNAUTHORIZED)
 
-    is_valid = verify_totp_token(user.totp_secret, code)
+    plain_secret = decrypt_totp_secret(user.totp_secret)
+    is_valid = bool(plain_secret) and verify_totp_token(plain_secret, code)
+    if is_valid and user.totp_secret and not is_totp_secret_encrypted(user.totp_secret):
+        user.totp_secret = encrypt_totp_secret(plain_secret)
+        user.save(update_fields=["totp_secret"])
 
     # HP-SEC-03: Check hashed recovery codes (with backward compatibility)
     if not is_valid and user.recovery_codes:
         for stored_code in list(user.recovery_codes):
-            if (stored_code.startswith("pbkdf2_") and check_password(code, stored_code)) or stored_code == code:
+            matches = (
+                ("$" in stored_code and check_password(code, stored_code))
+                or hmac.compare_digest(stored_code, code)
+            )
+            if matches:
                 is_valid = True
                 user.recovery_codes.remove(stored_code)
                 user.save(update_fields=["recovery_codes"])
@@ -477,6 +550,7 @@ def verify_2fa_view(request):
     if not is_valid:
         return Response({"message": "Invalid 2FA code or recovery code."}, status=status.HTTP_400_BAD_REQUEST)
 
+    get_token(request)
     refresh = cast(RefreshToken, RefreshToken.for_user(user))
     response = Response(
         {
@@ -595,6 +669,15 @@ def google_auth_view(request):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        if not id_info.get("email_verified"):
+            return Response(
+                {
+                    "error": "Google email address is not verified.",
+                    "message": "Google email address must be verified before signing in.",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         email = email.lower().strip()
         name = id_info.get("name") or email.split("@")[0]
 
@@ -612,11 +695,29 @@ def google_auth_view(request):
             user.save()
             get_or_create_business_profile(user)
         else:
+            if not user.is_active:
+                return Response(
+                    {"error": "This account is inactive.", "message": "This account is inactive."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
             if not user.is_email_verified:
                 user.is_email_verified = True
                 user.save(update_fields=["is_email_verified"])
             get_or_create_business_profile(user)
 
+        # Enforce 2FA challenge on Google OAuth logins as well
+        if user.is_2fa_enabled:
+            pre_auth_token = PreAuthToken.for_user(user)
+            return Response(
+                {
+                    "message": "2FA verification required.",
+                    "2fa_required": True,
+                    "pre_auth_token": str(pre_auth_token),
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        get_token(request)
         refresh = cast(RefreshToken, RefreshToken.for_user(user))
         resp_data = {
             "access": str(refresh.access_token),
@@ -627,11 +728,12 @@ def google_auth_view(request):
         res = Response(resp_data, status=status.HTTP_200_OK)
         return set_jwt_cookies(res, refresh.access_token, refresh)
 
-    except ValueError as e:
-        err_msg = f"Invalid or expired Google token: {str(e)}"
+    except ValueError:
+        err_msg = "Invalid or expired Google token."
         return Response({"error": err_msg, "message": err_msg}, status=status.HTTP_400_BAD_REQUEST)
-    except Exception as e:
-        err_msg = f"Google authentication failed: {str(e)}"
+    except Exception:
+        logger.exception("Google authentication failed unexpectedly")
+        err_msg = "Google authentication failed. Please try again."
         return Response({"error": err_msg, "message": err_msg}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
@@ -724,6 +826,65 @@ def export_personal_data_view(request):
             "items": items,
         })
 
+    suppliers_data = []
+    for s in Supplier.objects.filter(user=user).order_by("name"):
+        suppliers_data.append({
+            "id": str(s.id),
+            "name": s.name,
+            "company_name": s.company_name,
+            "phone": s.phone,
+            "gstin": s.gstin,
+            "upi_id": s.upi_id,
+            "address": s.address,
+            "notes": s.notes,
+            "status": s.status,
+            "created_at": s.created_at.isoformat(),
+        })
+
+    supplier_transactions_data = []
+    for st in SupplierTransaction.objects.filter(supplier__user=user).select_related("supplier").order_by("-transaction_date", "-created_at"):
+        supplier_transactions_data.append({
+            "id": str(st.id),
+            "supplier_id": str(st.supplier_id),
+            "supplier_name": st.supplier.name,
+            "type": st.type,
+            "amount": str(st.amount),
+            "bill_number": st.bill_number,
+            "description": st.description,
+            "transaction_date": st.transaction_date.isoformat(),
+            "created_at": st.created_at.isoformat(),
+        })
+
+    from notifications.models import Notification, NotificationPreference, PushSubscription
+
+    notif_pref = NotificationPreference.objects.filter(user=user).first()
+    notification_preferences_data = (
+        {
+            "push_enabled": notif_pref.push_enabled,
+            "daily_summary_enabled": notif_pref.daily_summary_enabled,
+            "daily_summary_hour": notif_pref.daily_summary_hour,
+            "invoice_due_enabled": notif_pref.invoice_due_enabled,
+            "due_alerts_enabled": notif_pref.due_alerts_enabled,
+            "due_days_threshold": notif_pref.due_days_threshold,
+            "show_amounts_in_push": notif_pref.show_amounts_in_push,
+        }
+        if notif_pref
+        else None
+    )
+    active_push_devices_count = PushSubscription.objects.filter(user=user, is_active=True).count()
+    notifications_data = [
+        {
+            "id": str(n.id),
+            "kind": n.kind,
+            "title": n.title,
+            "body": n.body,
+            "url": n.url,
+            "is_read": n.is_read,
+            "created_at": n.created_at.isoformat(),
+        }
+        for n in Notification.objects.filter(user=user).order_by("-created_at")[:500]
+    ]
+
     export_payload = {
         "dpdp_metadata": {
             "title": "HisabPoint Personal Data Export",
@@ -740,6 +901,14 @@ def export_personal_data_view(request):
         "ledger_transactions": transactions_data,
         "invoices_count": len(invoices_data),
         "invoices": invoices_data,
+        "suppliers_count": len(suppliers_data),
+        "suppliers": suppliers_data,
+        "supplier_transactions_count": len(supplier_transactions_data),
+        "supplier_transactions": supplier_transactions_data,
+        "notification_preferences": notification_preferences_data,
+        "active_push_devices_count": active_push_devices_count,
+        "notifications_count": len(notifications_data),
+        "notifications": notifications_data,
     }
 
     response = Response(export_payload, status=status.HTTP_200_OK)
@@ -805,8 +974,11 @@ def delete_account_view(request):
         # 7. Delete business profile
         BusinessProfile.objects.filter(user=user).delete()
 
-        # 8. Delete login attempt tracking
-        LoginAttempt.objects.filter(identifier__iexact=f"email:{user_email}").delete()
+        # 8. Delete login attempt tracking (both legacy email: and composite login:email:ip keys)
+        LoginAttempt.objects.filter(
+            Q(identifier__iexact=f"email:{user_email}")
+            | Q(identifier__istartswith=f"login:{user_email}:")
+        ).delete()
 
         # 9. Blacklist active refresh tokens if sent
         refresh_token = request.COOKIES.get("refresh_token") or request.data.get("refresh")

@@ -20,6 +20,7 @@ export interface BusinessProfile {
   phone: string;
   logo: string | null;
   gstin: string;
+  upi_id?: string;
   created_at: string;
   updated_at: string;
 }
@@ -62,6 +63,7 @@ export interface Transaction {
   description: string;
   quantity?: string;
   transaction_date: string;
+  transaction_time?: string | null;
   reversal_of_id: string | null;
   is_reversed: boolean;
   created_at: string;

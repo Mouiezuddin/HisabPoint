@@ -2,18 +2,26 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ledgerService } from '../services/ledger.service';
-import { formatCurrency, formatDateFull, formatTime } from '../utils/format';
+import { formatCurrency, formatDateFull, formatTransactionTime } from '../utils/format';
 import { LoadingState, ErrorState, EmptyState } from '../components/ui/LedgerComponents';
+import { useIsDesktop } from '../hooks';
 
 export function ActivityPage() {
   const navigate = useNavigate();
+  const isDesktop = useIsDesktop();
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState<'all' | 'credit' | 'payment'>('all');
+  const [page, setPage] = useState(1);
 
-  const { data: transactions, isLoading, isError, refetch } = useQuery({
-    queryKey: ['all-transactions'],
-    queryFn: ledgerService.getAllTransactions,
+  const { data: txnsPage, isLoading, isError, refetch } = useQuery({
+    queryKey: ['all-transactions', page],
+    queryFn: () => ledgerService.getAllTransactionsPage({ page }),
   });
+
+  const transactions = txnsPage?.results;
+  const totalCount = txnsPage?.count ?? transactions?.length ?? 0;
+  const hasPrev = Boolean(txnsPage?.previous);
+  const hasNext = Boolean(txnsPage?.next);
 
   if (isLoading) return <LoadingState message="Opening activity logbook…" />;
   if (isError) return <ErrorState message="Couldn't load activity history." onRetry={refetch} />;
@@ -89,15 +97,16 @@ export function ActivityPage() {
         />
       ) : (
         <div className="bg-parchment-50 rounded-2xl border-2 border-parchment-300 shadow-md overflow-hidden bg-paper-lines">
-          {/* Mobile Card View (< md) */}
-          <div className="block md:hidden divide-y divide-parchment-200">
+          {/* Mobile Card View (< md) — mount only on mobile */}
+          {!isDesktop && (
+          <div className="divide-y divide-parchment-200">
             {filtered.map((t) => {
               const isPayment = t.type === 'payment';
               return (
                 <div
                   key={t.id}
                   onClick={() => navigate(`/customers/${t.customer}`)}
-                  className="p-4 hover:bg-parchment-100 cursor-pointer transition-colors space-y-1.5"
+                  className="cv-row p-4 hover:bg-parchment-100 cursor-pointer transition-colors space-y-1.5"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
@@ -109,10 +118,10 @@ export function ActivityPage() {
                       </p>
                       <div className="text-[10px] text-stone-500 font-mono mt-0.5 flex items-center gap-2 flex-wrap">
                         <span>📅 {t.transaction_date}</span>
-                        {t.created_at && (
+                        {(t.transaction_time || t.created_at) && (
                           <span className="inline-flex items-center gap-1 text-[9px] font-sans font-semibold text-stone-700 bg-parchment-200 px-1.5 py-0.5 rounded border border-parchment-300">
                             <span>🕒</span>
-                            <span>{formatTime(t.created_at)}</span>
+                            <span>{formatTransactionTime(t.transaction_time, t.created_at)}</span>
                           </span>
                         )}
                       </div>
@@ -131,9 +140,11 @@ export function ActivityPage() {
               );
             })}
           </div>
+          )}
 
-          {/* Desktop Table View (>= md) */}
-          <div className="hidden md:block overflow-x-auto">
+          {/* Desktop Table View (>= md) — mount only on desktop */}
+          {isDesktop && (
+          <div className="overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="border-b-2 border-parchment-300 text-stone-600 font-bold font-serif uppercase tracking-wider">
@@ -155,10 +166,10 @@ export function ActivityPage() {
                     >
                       <td className="py-3 px-4 text-stone-600 font-mono text-[11px]">
                         <div className="font-bold text-stone-900">{t.transaction_date}</div>
-                        {t.created_at && (
+                        {(t.transaction_time || t.created_at) && (
                           <div className="text-[10px] text-stone-500 font-sans flex items-center gap-1 mt-0.5">
                             <span>🕒</span>
-                            <span>{formatTime(t.created_at)}</span>
+                            <span>{formatTransactionTime(t.transaction_time, t.created_at)}</span>
                           </div>
                         )}
                       </td>
@@ -176,6 +187,31 @@ export function ActivityPage() {
               </tbody>
             </table>
           </div>
+          )}
+        </div>
+      )}
+
+      {(hasPrev || hasNext) && (
+        <div className="flex items-center justify-between gap-3 pt-1 text-xs font-bold text-stone-700">
+          <button
+            type="button"
+            disabled={!hasPrev}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            className="btn-parchment-bevel px-4 py-2 rounded-xl disabled:opacity-40"
+          >
+            ← Previous
+          </button>
+          <span className="font-mono">
+            Page {page} · {totalCount} total
+          </span>
+          <button
+            type="button"
+            disabled={!hasNext}
+            onClick={() => setPage((p) => p + 1)}
+            className="btn-parchment-bevel px-4 py-2 rounded-xl disabled:opacity-40"
+          >
+            Next →
+          </button>
         </div>
       )}
     </div>

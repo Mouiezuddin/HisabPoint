@@ -15,6 +15,7 @@ export function BusinessProfilePage() {
     address: '',
     phone: '',
     gstin: '',
+    upi_id: '',
   });
 
   const { data: profile, isLoading } = useQuery({
@@ -30,6 +31,7 @@ export function BusinessProfilePage() {
         address: profile.address || '',
         phone: profile.phone || '',
         gstin: profile.gstin || '',
+        upi_id: profile.upi_id || '',
       });
     }
   }, [profile]);
@@ -154,6 +156,23 @@ export function BusinessProfilePage() {
               placeholder="e.g. 29ABCDE1234F1Z5"
               className="input text-xs font-mono"
             />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-stone-700 mb-1" htmlFor="biz-upi-id">
+              Business UPI ID (optional)
+            </label>
+            <input
+              id="biz-upi-id"
+              type="text"
+              value={form.upi_id}
+              onChange={(e) => set('upi_id', e.target.value)}
+              placeholder="e.g. yourshop@okaxis or 9876543210@ybl"
+              className="input text-xs font-mono"
+            />
+            <p className="text-[10px] text-stone-500 mt-1">
+              Printed on invoices and statements only when you set a verified UPI ID.
+            </p>
           </div>
 
           <button

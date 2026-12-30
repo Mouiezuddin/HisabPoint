@@ -1,8 +1,15 @@
 """Production settings — PostgreSQL, strict security, real email."""
+from django.core.exceptions import ImproperlyConfigured
 from .base import *  # noqa: F401, F403
 from decouple import config
 
 DEBUG = False
+
+if not SECRET_KEY or SECRET_KEY == "unsafe-dev-secret-key-change-in-production":  # noqa: F405
+    raise ImproperlyConfigured("SECRET_KEY must be set to a strong unique value in production.")
+
+# Render terminates TLS behind a single reverse proxy hop
+TRUSTED_PROXY_COUNT = config("TRUSTED_PROXY_COUNT", default=1, cast=int)
 
 import dj_database_url
 

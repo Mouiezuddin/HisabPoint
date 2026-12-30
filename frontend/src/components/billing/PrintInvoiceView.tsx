@@ -285,21 +285,23 @@ export function PrintInvoiceView({ invoice, business }: PrintInvoiceViewProps) {
             </div>
           )}
 
-          {/* Payment Details / UPI */}
-          <div className="border border-stone-300 rounded p-2 text-[10px] text-stone-600 bg-white">
-            <div className="flex justify-between items-center mb-1">
-              <span className="font-black uppercase text-stone-700">Payment / UPI Details</span>
-              <span className="text-[9px] text-emerald-800 font-bold bg-emerald-50 px-1.5 py-0.2 rounded border border-emerald-200">
-                Instant Settlement
-              </span>
+          {/* Payment Details / UPI (only shown when merchant configured a real UPI ID) */}
+          {business?.upi_id?.trim() && (
+            <div className="border border-stone-300 rounded p-2 text-[10px] text-stone-600 bg-white">
+              <div className="flex justify-between items-center mb-1">
+                <span className="font-black uppercase text-stone-700">Payment / UPI Details</span>
+                <span className="text-[9px] text-emerald-800 font-bold bg-emerald-50 px-1.5 py-0.2 rounded border border-emerald-200">
+                  Instant Settlement
+                </span>
+              </div>
+              <p>
+                UPI ID: <span className="font-mono font-bold text-stone-900">{business.upi_id.trim()}</span>
+              </p>
+              <p className="text-stone-500 text-[9px] mt-0.5">
+                Scan & Pay using Google Pay, PhonePe, Paytm, BHIM or any UPI app.
+              </p>
             </div>
-            <p>
-              UPI ID: <span className="font-mono font-bold text-stone-900">{business?.phone ? `${business.phone}@upi` : `${shopName.replace(/\s+/g, '').toLowerCase()}@upi`}</span>
-            </p>
-            <p className="text-stone-500 text-[9px] mt-0.5">
-              Scan & Pay using Google Pay, PhonePe, Paytm, BHIM or any UPI app.
-            </p>
-          </div>
+          )}
 
           {/* Terms & Notes */}
           <div className="text-[10px] text-stone-500 space-y-1">

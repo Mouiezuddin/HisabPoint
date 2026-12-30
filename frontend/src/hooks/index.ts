@@ -1,5 +1,32 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import { getErrorMessage } from '../utils/format';
+
+/**
+ * Match desktop viewport (>= breakpoint px) so mobile devices avoid mounting
+ * duplicate hidden desktop tables alongside mobile card lists.
+ */
+export function useIsDesktop(breakpoint = 768): boolean {
+  const getMatches = () => {
+    if (typeof window === 'undefined') return false;
+    if (typeof window.matchMedia === 'function') {
+      return window.matchMedia(`(min-width: ${breakpoint}px)`).matches;
+    }
+    return window.innerWidth >= breakpoint;
+  };
+
+  const [isDesktop, setIsDesktop] = useState<boolean>(getMatches);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia(`(min-width: ${breakpoint}px)`);
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    setIsDesktop(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [breakpoint]);
+
+  return isDesktop;
+}
 
 /**
  * Debounce a callback — useful for search inputs.

@@ -5,6 +5,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from common.pagination import StandardPagination
 from customers.models import Customer
 from customers.services import get_customer_for_user
 from ledger.models import Transaction
@@ -50,9 +51,11 @@ def invoice_list_create_view(request):
         if date_to:
             queryset = queryset.filter(invoice_date__lte=date_to)
 
-        queryset = queryset.order_by("-invoice_date", "-created_at")[:100]
-        serializer = InvoiceListSerializer(queryset, many=True)
-        return Response(serializer.data)
+        queryset = queryset.order_by("-invoice_date", "-created_at")
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(queryset, request)
+        serializer = InvoiceListSerializer(page, many=True)
+        return paginator.get_paginated_response(serializer.data)
 
     # POST — create invoice
     serializer = InvoiceCreateSerializer(data=request.data)
@@ -76,9 +79,9 @@ def invoice_list_create_view(request):
     transaction_id = data.get("transaction_id")
     if transaction_id:
         try:
-            ledger_transaction = Transaction.objects.get(
+            ledger_transaction = Transaction.objects.select_related("customer").get(
                 id=transaction_id,
-                created_by=request.user,
+                customer__user=request.user,
             )
             # If transaction is for a customer, use customer
             if not customer and ledger_transaction.customer:

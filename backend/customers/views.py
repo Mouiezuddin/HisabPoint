@@ -74,11 +74,20 @@ class CustomerDetailView(generics.RetrieveUpdateDestroyAPIView):
         customer = self.get_object()
         customer_name = customer.name
         with transaction.atomic():
-            # Delete associated transactions first to prevent django.db.models.ProtectedError
-            Transaction.objects.filter(customer=customer).delete()
-            customer.delete()
+            locked = Customer.objects.select_for_update().get(pk=customer.pk)
+            if locked.transactions.exists():
+                return Response(
+                    {
+                        "message": (
+                            f"Cannot delete '{customer_name}' because it has existing ledger transactions. "
+                            "Archive this customer instead to preserve audit history."
+                        )
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            locked.delete()
         return Response(
-            {"message": f"Customer '{customer_name}' and all associated records deleted successfully."},
+            {"message": f"Customer '{customer_name}' deleted successfully."},
             status=status.HTTP_200_OK,
         )
 

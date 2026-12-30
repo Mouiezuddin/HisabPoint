@@ -164,3 +164,21 @@ class InvoiceItem(models.Model):
 
     def __str__(self):
         return f"{self.name} × {self.quantity} = ₹{self.amount}"
+
+
+class InvoiceSequence(models.Model):
+    """Atomic per-user sequential counter for invoice numbering."""
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="invoice_sequence",
+    )
+    prefix = models.CharField(max_length=10, default="RP-")
+    last_number = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "invoice_sequences"
+
+    def __str__(self):
+        return f"{self.user_id}: {self.prefix}{self.last_number}"

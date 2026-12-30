@@ -1,0 +1,45 @@
+name: Scheduled Notifications
+
+# Free alarm clock for HisabPoint Web Push & in-app alerts on Render free tier.
+# Required GitHub repository secrets:
+#   - NOTIFICATION_CRON_URL    (e.g. https://hisabpoint-c6po.onrender.com/api/notifications/cron/dispatch/)
+#   - NOTIFICATION_CRON_SECRET (must match NOTIFICATION_CRON_SECRET on Render)
+on:
+  schedule:
+    # Runs at the top of every hour (UTC -> matches each merchant's IST hour, 9 AM overdue, 10 AM dues)
+    - cron: "0 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Evaluate all alert types immediately (ignores hour match)"
+        type: boolean
+        default: false
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Wake Render & trigger scheduled notifications
+        env:
+          CRON_URL: ${{ secrets.NOTIFICATION_CRON_URL }}
+          CRON_SECRET: ${{ secrets.NOTIFICATION_CRON_SECRET }}
+          FORCE_RUN: ${{ inputs.force || 'false' }}
+        run: |
+          if [ -z "$CRON_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "Skipping: NOTIFICATION_CRON_URL or NOTIFICATION_CRON_SECRET secret is not set yet."
+            exit 0
+          fi
+
+          # Derive /api/health/ URL to wake Render free-tier container before dispatching
+          HEALTH_URL="$(echo "$CRON_URL" | sed 's|/api/notifications/cron/dispatch/.*|/api/health/|')"
+          echo "Waking backend via $HEALTH_URL..."
+          curl -fsS --max-time 90 "$HEALTH_URL" > /dev/null || true
+
+          echo "Triggering scheduled notification dispatch..."
+          curl -fsS --max-time 90 \
+            -X POST "$CRON_URL" \
+            -H "Content-Type: application/json" \
+            -H "X-Cron-Secret: $CRON_SECRET" \
+            -d "{\"force\": $FORCE_RUN}"
+          echo ""

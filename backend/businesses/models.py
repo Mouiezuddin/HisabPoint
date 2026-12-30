@@ -17,6 +17,7 @@ class BusinessProfile(models.Model):
     phone = models.CharField(max_length=20, blank=True, default="")
     logo = models.ImageField(upload_to="logos/", blank=True, null=True)
     gstin = models.CharField(max_length=15, blank=True, default="")
+    upi_id = models.CharField(max_length=100, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

@@ -142,14 +142,15 @@ class SupplierTransactionSerializer(serializers.ModelSerializer):
             "bill_number",
             "description",
             "transaction_date",
+            "transaction_time",
             "is_reversed",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "supplier", "is_reversed", "created_at", "updated_at"]
+        read_only_fields = ["id", "supplier", "transaction_time", "is_reversed", "created_at", "updated_at"]
 
     def get_is_reversed(self, obj):
-        return obj.reversals.exists()
+        return bool(obj.reversals.all())
 
 
 class SupplierTransactionCreateSerializer(serializers.Serializer):

@@ -1,4 +1,5 @@
 import api from './api';
+import type { PaginatedResponse } from '../types';
 import type {
   Invoice,
   InvoiceListItem,
@@ -11,9 +12,26 @@ export const invoiceService = {
     search?: string;
     date_from?: string;
     date_to?: string;
+    page?: number;
+    page_size?: number;
   }): Promise<InvoiceListItem[]> {
     const res = await api.get('/invoices/', { params });
     if (res.data.results) return res.data.results;
+    return res.data;
+  },
+
+  async getInvoicesPage(params?: {
+    status?: string;
+    search?: string;
+    date_from?: string;
+    date_to?: string;
+    page?: number;
+    page_size?: number;
+  }): Promise<PaginatedResponse<InvoiceListItem>> {
+    const res = await api.get('/invoices/', { params });
+    if (Array.isArray(res.data)) {
+      return { count: res.data.length, next: null, previous: null, results: res.data };
+    }
     return res.data;
   },
 
@@ -41,18 +59,28 @@ export const invoiceService = {
     return res.data.next_number;
   },
 
-  async downloadInvoicePdf(id: string, invoiceNumber?: string): Promise<void> {
+  async getInvoicePdfBlob(id: string): Promise<Blob> {
     const res = await api.get(`/invoices/${id}/pdf/`, {
       responseType: 'blob',
     });
-    const blob = new Blob([res.data], { type: 'application/pdf' });
+    return new Blob([res.data], { type: 'application/pdf' });
+  },
+
+  triggerPdfDownload(blob: Blob, invoiceNumber?: string, id?: string): string {
+    const filename = `Invoice_${invoiceNumber || id || 'bill'}.pdf`;
     const url = window.URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `Invoice_${invoiceNumber || id}.pdf`;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     window.URL.revokeObjectURL(url);
+    return filename;
+  },
+
+  async downloadInvoicePdf(id: string, invoiceNumber?: string): Promise<void> {
+    const blob = await this.getInvoicePdfBlob(id);
+    this.triggerPdfDownload(blob, invoiceNumber, id);
   },
 };

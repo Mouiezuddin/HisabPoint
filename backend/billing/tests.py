@@ -480,4 +480,178 @@ class HisabPointRequirementTests(BillingTestBase):
         self.assertEqual(serializer.data["billing_period_start"], "2026-09-23")
         self.assertEqual(serializer.data["billing_period_end"], "2026-09-29")
 
+    def test_bundle_amount_preserves_quantity(self):
+        """Non-divisible bundle amounts (e.g. 3 items for ₹100) keep quantity and exact amount."""
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        response = client.post(
+            "/api/invoices/",
+            {
+                "customer_name": "Walk-in Buyer",
+                "invoice_date": str(self.today),
+                "payment_mode": "cash",
+                "paid_amount": "100.00",
+                "items": [
+                    {
+                        "name": "Sugar / Cheeni (1kg)",
+                        "quantity": "3.00",
+                        "unit": "kg",
+                        "unit_price": None,
+                        "amount": "100.00",
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201)
+        item = response.data["invoice"]["items"][0]
+        self.assertEqual(item["name"], "Sugar / Cheeni (1kg)")
+        self.assertEqual(item["quantity"], "3.00")
+        self.assertIsNone(item["unit_price"])
+        self.assertEqual(item["amount"], "100.00")
+        self.assertEqual(response.data["invoice"]["total_amount"], "100.00")
+
+    def test_api_unit_price_without_quantity_defaults_to_one(self):
+        """Legacy API payloads sending unit_price without quantity still default quantity to 1.00."""
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        response = client.post(
+            "/api/invoices/",
+            {
+                "customer_name": "Walk-in Buyer",
+                "invoice_date": str(self.today),
+                "payment_mode": "cash",
+                "paid_amount": "30.00",
+                "items": [
+                    {
+                        "name": "Soap",
+                        "unit_price": "30.00",
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201)
+        item = response.data["invoice"]["items"][0]
+        self.assertEqual(item["quantity"], "1.00")
+        self.assertEqual(item["unit_price"], "30.00")
+        self.assertEqual(item["amount"], "30.00")
+
+    def test_api_amount_without_quantity_preserves_null_quantity(self):
+        """Legacy API payloads sending amount without quantity keep quantity as None."""
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        response = client.post(
+            "/api/invoices/",
+            {
+                "customer_name": "Walk-in Buyer",
+                "invoice_date": str(self.today),
+                "payment_mode": "cash",
+                "paid_amount": "220.00",
+                "items": [
+                    {
+                        "name": "rice 2kg",
+                        "amount": "220.00",
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201)
+        item = response.data["invoice"]["items"][0]
+        self.assertIsNone(item["quantity"])
+        self.assertIsNone(item["unit_price"])
+        self.assertEqual(item["amount"], "220.00")
+
+    def test_create_invoice_rejects_mismatched_customer_and_transaction(self):
+        """Linking Customer A's transaction to Customer B's invoice must fail."""
+        from ledger.services import create_transaction
+
+        other_customer = Customer.objects.create(user=self.user, name="Other Customer")
+        txn = create_transaction(
+            customer=other_customer,
+            transaction_type=TransactionType.CREDIT,
+            amount="200.00",
+            description="Credit",
+            transaction_date=self.today,
+            created_by=self.user,
+        )
+        with self.assertRaises(ValueError):
+            create_invoice(
+                user=self.user,
+                customer=self.customer,
+                customer_name=self.customer.name,
+                invoice_date=self.today,
+                items=[{"name": "Oil", "amount": "200.00"}],
+                ledger_transaction=txn,
+            )
+
+    def test_invoice_sequence_advances_atomically_and_respects_manual_number(self):
+        """InvoiceSequence tracks sequence across auto and explicit numbers."""
+        from billing.models import InvoiceSequence
+
+        inv1 = create_invoice(
+            user=self.user,
+            customer_name="Walk-in",
+            invoice_date=self.today,
+            paid_amount=Decimal("100.00"),
+            items=[{"name": "Tea", "amount": "100.00"}],
+        )
+        self.assertEqual(inv1.invoice_number, "RP-000001")
+        self.assertEqual(get_next_invoice_number(self.user), "RP-000002")
+
+        create_invoice(
+            user=self.user,
+            customer_name="Walk-in",
+            invoice_number="RP-000010",
+            invoice_date=self.today,
+            paid_amount=Decimal("100.00"),
+            items=[{"name": "Coffee", "amount": "100.00"}],
+        )
+        self.assertEqual(InvoiceSequence.objects.get(user=self.user).last_number, 10)
+        self.assertEqual(get_next_invoice_number(self.user), "RP-000011")
+
+    def test_invoice_list_is_paginated(self):
+        """GET /api/invoices/ returns StandardPagination envelope."""
+        from rest_framework.test import APIClient
+
+        create_invoice(
+            user=self.user,
+            customer_name="Walk-in",
+            invoice_date=self.today,
+            paid_amount=Decimal("100.00"),
+            items=[{"name": "Salt", "amount": "100.00"}],
+        )
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        res = client.get("/api/invoices/")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertIn("count", data)
+        self.assertIn("results", data)
+        self.assertEqual(data["count"], 1)
+
+    def test_cancel_invoice_handles_already_reversed_transaction(self):
+        """Cancelling an invoice whose transaction was already reversed succeeds cleanly."""
+        from ledger.services import reverse_transaction
+
+        invoice = create_invoice(
+            user=self.user,
+            customer=self.customer,
+            customer_name=self.customer.name,
+            invoice_date=self.today,
+            payment_mode="credit",
+            paid_amount=Decimal("0.00"),
+            items=[{"name": "Flour", "amount": "300.00"}],
+        )
+        reverse_transaction(invoice.ledger_transaction, created_by=self.user, sync_invoice=False)
+        cancelled = cancel_invoice(invoice, user=self.user)
+        self.assertEqual(cancelled.payment_status, InvoiceStatus.CANCELLED)
+
 

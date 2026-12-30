@@ -3,6 +3,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../features/auth/AuthContext';
 import { useTheme } from '../../features/theme/ThemeContext';
 import { InstallAppButton } from '../pwa/InstallAppButton';
+import { NotificationBell } from '../ui/NotificationBell';
 
 interface DesktopHeaderProps {
   onOpenNewEntry?: () => void;
@@ -50,6 +51,9 @@ export function DesktopHeader({ onOpenNewEntry }: DesktopHeaderProps) {
 
         {/* PWA Install Button (automatically hidden if already installed) */}
         <InstallAppButton variant="outline" label="Install App" />
+
+        {/* In-App Notifications Bell */}
+        <NotificationBell variant="desktop" />
 
         {/* 1-Click Theme Toggle Button */}
         <button

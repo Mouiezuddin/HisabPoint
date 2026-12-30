@@ -28,6 +28,7 @@ class Transaction(models.Model):
     description = models.CharField(max_length=500, blank=True, default="")
     quantity = models.CharField(max_length=100, blank=True, default="")
     transaction_date = models.DateField()
+    transaction_time = models.TimeField(null=True, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
@@ -48,6 +49,10 @@ class Transaction(models.Model):
         db_table = "transactions"
         indexes = [
             models.Index(fields=["customer", "transaction_date"]),
+            models.Index(
+                fields=["customer", "-transaction_date", "-created_at"],
+                name="txn_cust_date_created_idx",
+            ),
             models.Index(fields=["customer", "type"]),
             models.Index(fields=["created_by"]),
         ]

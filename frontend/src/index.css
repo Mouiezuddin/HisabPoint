@@ -293,6 +293,12 @@
     background-size: 100% 28px;
   }
 
+  /* Skip layout and paint work for off-screen ledger/customer rows on Android */
+  .cv-row {
+    content-visibility: auto;
+    contain-intrinsic-size: 0 84px;
+  }
+
   /* Dark Wood Desk Surface */
   .bg-wood-desk {
     background-color: #170d08;
